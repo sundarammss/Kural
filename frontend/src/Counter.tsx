@@ -73,7 +73,7 @@ export function Counter({
   const [bill, setBill] = useState<Bill | null>(null);
   const [free, setFree] = useState(false);
   const VoicePanel = free ? Dictation : VoiceOrder;
-  const speechProfile = useData<{ tts: boolean; max_seconds: number }>(
+  const speechProfile = useData<{ tts: boolean; max_seconds: number; stt_provider: string; tts_provider: string }>(
     "/me/voice-profile",
   );
   const [speak, setSpeak] = useState(false);
@@ -447,8 +447,8 @@ export function Counter({
         </div>
         <small>
           {free
-            ? "Anyone near the mic can request actions with your permissions. Speak sends audio to Deepgram and the transcript to OpenRouter. Get consent first."
-            : "Speak starts the microphone and sends after a pause. Get consent for pyannoteAI, Deepgram and OpenRouter before starting."}
+            ? `Anyone near the mic can request actions with your permissions. Speak sends audio to ${speechProfile.data?.stt_provider ?? "the transcription service"} and the transcript to OpenRouter. Get consent first.`
+            : `Speak starts the microphone and sends after a pause. Get consent for pyannoteAI, ${speechProfile.data?.stt_provider ?? "the transcription service"} and OpenRouter before starting.`}
         </small>
         {speechProfile.data?.tts && (
           <label style={{ display: "block", fontSize: "0.875rem" }}>
@@ -457,7 +457,7 @@ export function Counter({
               checked={speak}
               onChange={(e) => setSpeak(e.target.checked)}
             />{" "}
-            Read replies aloud · Share result summaries with Deepgram
+            Read replies aloud · Share result summaries with {speechProfile.data.tts_provider}
           </label>
         )}
         {voice && (

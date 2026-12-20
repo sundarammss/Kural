@@ -1,7 +1,7 @@
 """Live captions with optional agent dispatch on the final server transcript."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from uuid import UUID, uuid4
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -15,12 +15,32 @@ from app.voice import Credentials, Voice
 
 async def relay(ws: WebSocket, service: Voice) -> str:
     settings = service.s
-    url, headers = speech.stream_options(settings)
     limit = min(settings.max_audio_bytes, settings.max_audio_seconds * 32000)
 
     async def caption(text: str) -> None:
         await ws.send_json({"partial": text})
 
+    async def frames() -> AsyncIterator[bytes]:
+        size = 0
+        while True:
+            frame = await ws.receive()
+            if frame["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect()
+            if frame.get("text") == "stop" and size:
+                return
+            chunk = frame.get("bytes")
+            if not chunk or len(chunk) % 2 or len(chunk) > 16000:
+                raise Failure(422, "Invalid or empty audio")
+            size += len(chunk)
+            if size > limit:
+                raise Failure(413, "Recording too long")
+            yield chunk
+
+    if settings.stt_provider == "aws":
+        return await speech.AmazonTranscribeStreaming(settings).stream(
+            frames(), caption
+        )
+    url, headers = speech.stream_options(settings)
     async with speech.connect(
         url,
         additional_headers=headers,
@@ -30,36 +50,15 @@ async def relay(ws: WebSocket, service: Voice) -> str:
     ) as upstream:
 
         async def send_audio() -> None:
-            size = 0
-            while True:
-                frame = await ws.receive()
-                if frame["type"] == "websocket.disconnect":
-                    raise WebSocketDisconnect()
-                if frame.get("text") == "stop" and size:
-                    await upstream.send('{"type":"CloseStream"}')
-                    return
-                chunk = frame.get("bytes")
-                if not chunk or len(chunk) % 2 or len(chunk) > 16000:
-                    raise Failure(422, "Invalid or empty audio")
-                size += len(chunk)
-                if size > limit:
-                    raise Failure(413, "Recording too long")
+            async for chunk in frames():
                 await upstream.send(chunk)
+            await upstream.send('{"type":"CloseStream"}')
 
-        reader = asyncio.create_task(speech.receive(upstream, live=caption))
-        sender = asyncio.create_task(send_audio())
-        try:
-            await asyncio.wait([reader, sender], return_when=asyncio.FIRST_COMPLETED)
-            if not sender.done():
-                await reader
-                raise Failure(502, "Stream ended early")
-            await sender
-            async with asyncio.timeout(settings.stt_timeout_seconds):
-                return await reader
-        finally:
-            for task in (reader, sender):
-                task.cancel()
-            await asyncio.gather(reader, sender, return_exceptions=True)
+        return await speech.duplex(
+            send_audio(),
+            speech.receive(upstream, live=caption),
+            settings.stt_timeout_seconds,
+        )
 
 
 async def dictate(

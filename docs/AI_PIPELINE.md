@@ -6,7 +6,7 @@ flowchart LR
   B --> C[pyannoteAI identify]
   C -->|No unique match or outage| D[Stop before STT]
   C -->|Only matching speech| E[Cedar Transcribe]
-  E --> F[Deepgram]
+  E --> F[Amazon Transcribe Streaming or Deepgram]
   F --> G[Strands and OpenRouter]
   G --> H[Cedar and draft]
   H --> I[Review and confirm]
@@ -26,7 +26,7 @@ Use one overall deadline and bounded tool count. Disable stacked SDK retries. Re
 
 ## Benchmark protocol
 
-Record the tested Deepgram model, language, date, pricing and supported parameters. Use identical consented, pyannoteAI-verified command clips for each eligible model. Target at least 10 command patterns × 3 languages × 3 speakers, with quiet and noisy repeats. Include numbers, similar products, corrections and denied exports. Keep enrollment audio excluded. Separate calibration speakers or sessions from evaluation.
+Record the tested STT provider and model, language, date, pricing and supported parameters. Use identical consented, pyannoteAI-verified command clips for each eligible model. Target at least 10 command patterns × 3 languages × 3 speakers, with quiet and noisy repeats. Include numbers, similar products, corrections and denied exports. Keep enrollment audio excluded. Separate calibration speakers or sessions from evaluation.
 
 Freeze agent model, prompt, aliases and reference item/quantity pairs. Report per language item precision/recall, exact quantity accuracy over reference lines counting missing as wrong, exact basket rate and failures. Compare human transcription labels separately to isolate reasoning errors. Measure cold and warm p50/p95 local verification, STT, agent, Cedar and record-stop to visible draft latency, peak RSS, requests, retries and billed cost per attempt and successful order. Record unavailable usage as unknown. Choose by exact basket accuracy across all languages, then latency and cost. No measurements yet.
 
@@ -57,6 +57,8 @@ The browser selects three distinct prompts and holds them fixed during enrollmen
 
 Owner password login can warm one decoded reference in server memory. Reuse requires a matching authenticated session, shop, employee, profile ID, model and encryption key. Eligibility and the current profile are still checked against SQLite. Logout, profile changes and a new login invalidate the old reference. Commands still use the existing speaker similarity cutoffs.
 
-## Deepgram voice replies
+## Speech providers
+
+Select AWS or Deepgram separately for transcription and replies as described in README.md. Amazon Transcribe Streaming receives 16 kHz mono PCM and returns partial captions and final segments. Only completed streams with final text can trigger interpretation. Amazon Polly renders the same opt-in summary as MP3. Provider failures never switch the recipient of audio or text.
 
 Deepgram Nova receives verified 16 kHz mono PCM. Interim results are display-only. After CloseStream, only finalized segments followed by Metadata go to the agent. Counter readback is opt-in. Deepgram Aura receives a server-rendered English summary of product names, quantities or amounts, excluding transcript and customer identifiers. MP3 playback is transient. No audio response can authorize or confirm a transaction.

@@ -47,8 +47,8 @@ class Voice:
         self.s = settings
         self.encoder: speech.Detector | None = None
         self.diarizer = Pyannote(settings)
-        self.tts: replies.TextToSpeechProvider = replies.DeepgramTTS(settings)
-        self.provider: speech.SpeechToTextProvider = speech.DeepgramSTT(settings)
+        self.tts: replies.TextToSpeechProvider = replies.provider(settings)
+        self.provider: speech.SpeechToTextProvider = speech.provider(settings)
         self.agent: AgentModelProvider = RouterAgent(settings)
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kural-speech")
         self.busy = False
@@ -101,6 +101,12 @@ class Voice:
                 "created_at": iso(row.created) if row else None,
                 "configuration_error": reason,
                 "verification_provider": "pyannoteAI",
+                "stt_provider": "Amazon Transcribe Streaming"
+                if self.s.stt_provider == "aws"
+                else "Deepgram",
+                "tts_provider": "Amazon Polly"
+                if self.s.tts_provider == "aws"
+                else "Deepgram",
                 "tts": replies.configured(self.s),
                 "cloud": speech.configured(self.s),
                 "agent": bool(self.s.openrouter_api_key and self.s.agent_model.strip()),

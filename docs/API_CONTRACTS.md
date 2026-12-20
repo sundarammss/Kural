@@ -79,7 +79,7 @@ All paths use /api/v1 and the session bearer token. Upload multipart files named
 - POST /me/voice-profile takes three files, X-Enrollment-Consent and X-Confirm set to yes, and X-Grant-ID from step-up with ManageVoice and your own employee ID. DELETE uses JSON with grant_id and confirm set to true. Both consume a fresh grant on success.
 - POST /me/voice-test accepts one fresh file. Results include VERIFIED, REPEAT or REJECTED and speech_seconds for the selected speech. Voice tests and commands also return detected_seconds for the union of speech intervals and verification_reason for failed comparisons. Only uniquely verified, non-overlapping speech reaches transcription. No transcript.
 - POST /me/voice-profile, /me/voice-test and /voice/commands require X-Pyannote-Consent set to yes. Legacy consent headers alone cannot authorize cloud identification.
-- POST /voice/commands sends verified audio to Deepgram and requires a shift, one new file, X-Command-ID UUID and X-Transcription-Consent set to yes. Returns 202 with command_id, state and verified. Duplicate submissions return 409. Poll GET /voice/commands/{command_id} in the same session for up to four minutes. VERIFYING may lead to REJECTED, REPEAT, ERROR or TRANSCRIBING. COMPLETED includes transcript. ERROR includes a safe message. No tools or draft changes in M5.
+- POST /voice/commands sends verified audio to the selected STT provider and requires a shift, one new file, X-Command-ID UUID and X-Transcription-Consent set to yes. Returns 202 with command_id, state and verified. Duplicate submissions return 409. Poll GET /voice/commands/{command_id} in the same session for up to four minutes. VERIFYING may lead to REJECTED, REPEAT, ERROR or TRANSCRIBING. COMPLETED includes transcript. ERROR includes a safe message. No tools or draft changes in M5.
 - Upload or service errors include 413 size, 422 invalid recording, 429 busy, 503 unavailable and 504 inference timeout. Use manual checkout on failure.
 
 ## M6 agent opt-in
@@ -102,13 +102,13 @@ GET /me/voice-profile returns verification_provider and needs_replacement for le
 
 Active owner and manager sessions can GET /credit for branch totals or GET /credit?customer=Kumar for the customer's ledger. POST /credit requires Idempotency-Key and JSON with customer, kind (charge or repayment), positive integer amount_paise and confirm true. Reject overpayment. Preview an itemized credit sale using tender Credit and customer, then use ordinary bill confirmation. GET /reports/sales includes average_paise, credit_paise and products with units and gross_paise before discounts and taxes. Daily boundaries use IST. Voice adds get_due, credit_bill, credit_order, charge_credit and get_item_sales. No tool can commit a payment or balance change.
 
-## Deepgram voice replies
+## Voice replies
 
 POST /voice/commands/{command_id}/reply with X-Speech-Consent set to yes returns uncached audio/mpeg for an authorized completed command in the same active session and shift context. No text input. A missing, expired or ineligible job returns 404. Synthesis failure leaves the result and confirmation unchanged.
 
 ## Free mode
 
-Free mode is off by default. Anyone within microphone range can request actions with the signed-in employee’s permissions while recording. Obtain consent before using it. The /api/v1/voice/dictation WebSocket accepts token and consent, optional interpret=true, previous command UUID and draft_id/version, then 16 kHz mono PCM and stop. Without interpret it returns captions only. The counter enables interpretation. Only the final Deepgram transcript goes to the agent. The server binds its turn to the employee, session and active shift. Cedar evaluates each tool with channel FREE and verified=false. Results include a job or an error. Draft edits, credit proposals, price, stock, sales and due queries share the verified workflow. Payments, credit entries and stock deductions still require a separate manual confirmation. No voiceprint is involved.
+Free mode is off by default. Anyone within microphone range can request actions with the signed-in employee’s permissions while recording. Obtain consent before using it. The /api/v1/voice/dictation WebSocket accepts token and consent, optional interpret=true, previous command UUID and draft_id/version, then 16 kHz mono PCM and stop. Without interpret it returns captions only. The counter enables interpretation. Only the final transcript goes to the agent. The server binds its turn to the employee, session and active shift. Cedar evaluates each tool with channel FREE and verified=false. Results include a job or an error. Draft edits, credit proposals, price, stock, sales and due queries share the verified workflow. Payments, credit entries and stock deductions still require a separate manual confirmation. No voiceprint is involved.
 
 ## Voice inventory and consecutive commands
 

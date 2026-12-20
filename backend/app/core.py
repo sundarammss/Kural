@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -40,6 +40,12 @@ class Settings(DatabaseSettings):
     pyannote_api_key: SecretStr | None = None
     pyannote_match_threshold: int = Field(default=70, ge=1, le=100)
     pyannote_timeout_seconds: float = Field(default=15, gt=0, le=45)
+    stt_provider: Literal["deepgram", "aws"] = "deepgram"
+    tts_provider: Literal["deepgram", "aws"] = "deepgram"
+    aws_region: str = Field(default="ap-south-1", pattern=r"^[a-z0-9-]+$")
+    aws_transcribe_language_code: str = "en-IN"
+    aws_polly_voice_id: str = "Aditi"
+    aws_polly_engine: str = "standard"
     deepgram_api_key: SecretStr | None = None
     deepgram_stt_url: str = "wss://api.deepgram.com/v1/listen"
     deepgram_stt_model: str = "nova-3"

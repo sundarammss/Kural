@@ -4,16 +4,18 @@ import asyncio
 import base64
 import json
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from contextlib import suppress
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
-from typing import Protocol
+from typing import Any, Protocol
 from urllib.parse import urlencode, urlsplit
 
 import numpy as np
 import structlog
+from amazon_transcribe.client import TranscribeStreamingClient
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import SecretStr
@@ -200,6 +202,12 @@ def verify(
 
 
 def configured(s: Settings) -> bool:
+    if s.stt_provider == "aws":
+        return bool(s.aws_transcribe_language_code.strip())
+    return deepgram_configured(s)
+
+
+def deepgram_configured(s: Settings) -> bool:
     try:
         url = urlsplit(s.deepgram_stt_url)
         _ = url.port
@@ -268,7 +276,7 @@ async def exchange(
 
 
 def stream_options(s: Settings) -> tuple[str, dict[str, str]]:
-    if not configured(s) or not s.deepgram_api_key:
+    if not deepgram_configured(s) or not s.deepgram_api_key:
         raise Failure(503, "Deepgram transcription is not configured")
     params = urlencode(
         {
@@ -286,6 +294,16 @@ def stream_options(s: Settings) -> tuple[str, dict[str, str]]:
     return url, headers
 
 
+def recording_pcm(s: Settings, audio: Vector) -> bytes:
+    if (
+        audio.ndim != 1
+        or not 0 < len(audio) <= RATE * s.max_audio_seconds
+        or not np.isfinite(audio).all()
+    ):
+        raise Failure(422, "Invalid recording")
+    return np.clip(np.rint(audio * 32768), -32768, 32767).astype("<i2").tobytes()
+
+
 class DeepgramSTT:
     """Only verified complete utterances enter this adapter."""
 
@@ -296,16 +314,10 @@ class DeepgramSTT:
         self, audio: Vector, partial: Callable[[str], None] | None = None
     ) -> str:
         s = self.s
-        if not configured(s) or not s.deepgram_api_key:
+        if not deepgram_configured(s) or not s.deepgram_api_key:
             raise Failure(503, "Deepgram transcription is not configured")
-        if (
-            audio.ndim != 1
-            or not 0 < len(audio) <= RATE * s.max_audio_seconds
-            or not np.isfinite(audio).all()
-        ):
-            raise Failure(422, "Invalid recording")
+        pcm = recording_pcm(s, audio)
         url, headers = stream_options(s)
-        pcm = np.clip(np.rint(audio * 32768), -32768, 32767).astype("<i2").tobytes()
         start = perf_counter()
         attempt = 0
         try:
@@ -415,3 +427,112 @@ def command_audio(s: Settings, reference: CloudReference, clip: bytes) -> Vector
     if fingerprint(audio) in reference.fingerprints:
         raise Failure(422, "Use a new command recording")
     return audio
+
+
+async def duplex(
+    send: Coroutine[Any, Any, None],
+    receive_events: Coroutine[Any, Any, str],
+    timeout: float,
+) -> str:
+    reader = asyncio.create_task(receive_events)
+    sender = asyncio.create_task(send)
+    try:
+        await asyncio.wait([reader, sender], return_when=asyncio.FIRST_COMPLETED)
+        if not sender.done():
+            await reader
+            raise Failure(502, "Stream ended early")
+        await sender
+        async with asyncio.timeout(timeout):
+            return await reader
+    finally:
+        for task in (reader, sender):
+            task.cancel()
+        await asyncio.gather(reader, sender, return_exceptions=True)
+
+
+class AmazonTranscribeStreaming:
+    def __init__(self, settings: Settings):
+        self.s = settings
+
+    async def transcribe(
+        self, audio: Vector, partial: Callable[[str], None] | None = None
+    ) -> str:
+        pcm = recording_pcm(self.s, audio)
+
+        async def frames() -> AsyncIterator[bytes]:
+            for offset in range(0, len(pcm), 3200):
+                yield pcm[offset : offset + 3200]
+
+        async def caption(text: str) -> None:
+            if partial:
+                partial(text)
+
+        async with asyncio.timeout(self.s.stt_timeout_seconds):
+            return await self.stream(frames(), caption)
+
+    async def stream(
+        self, frames: AsyncIterator[bytes], caption: Callable[[str], Awaitable[None]]
+    ) -> str:
+        s = self.s
+        if not s.aws_transcribe_language_code.strip():
+            raise Failure(503, "Amazon Transcribe language missing")
+        try:
+            async with asyncio.timeout(s.connect_timeout_seconds):
+                client = TranscribeStreamingClient(region=s.aws_region)
+                stream = await client.start_stream_transcription(
+                    language_code=s.aws_transcribe_language_code,
+                    media_sample_rate_hz=RATE,
+                    media_encoding="pcm",
+                )
+        except TimeoutError as exc:
+            raise Failure(504, "Transcription timed out") from exc
+        except Exception as exc:
+            raise Failure(503, "Amazon Transcribe unavailable") from exc
+
+        async def send() -> None:
+            async for chunk in frames:
+                try:
+                    await stream.input_stream.send_audio_event(audio_chunk=chunk)
+                except Exception as exc:
+                    raise Failure(502, "Amazon Transcribe upload failed") from exc
+            await finish()
+
+        ended = False
+
+        async def finish() -> None:
+            nonlocal ended
+            if not ended:
+                ended = True
+                try:
+                    await stream.input_stream.end_stream()
+                except Exception as exc:
+                    raise Failure(502, "Amazon Transcribe stream failed") from exc
+
+        async def read() -> str:
+            final: list[str] = []
+            try:
+                async for event in stream.output_stream:
+                    for result in event.transcript.results:
+                        if not result.alternatives:
+                            continue
+                        text = result.alternatives[0].transcript.strip()
+                        if text:
+                            await caption(" ".join([*final, text]))
+                            if result.is_partial is False:
+                                final.append(text)
+            except Exception as exc:
+                raise Failure(502, "Amazon Transcribe response failed") from exc
+            if not final:
+                raise Failure(502, "No transcript returned. Repeat the command.")
+            return " ".join(final)
+
+        try:
+            return await duplex(send(), read(), s.stt_timeout_seconds)
+        finally:
+            with suppress(Failure, TimeoutError):
+                async with asyncio.timeout(1):
+                    await finish()
+
+
+def provider(s: Settings) -> SpeechToTextProvider:
+    return AmazonTranscribeStreaming(s) if s.stt_provider == "aws" else DeepgramSTT(s)

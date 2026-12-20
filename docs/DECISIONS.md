@@ -107,3 +107,7 @@ Free mode is off by default. Anyone within microphone range can request actions 
 ## Voice inventory and consecutive commands
 
 PrepareInventory permits owners and managers to propose changes in an active shift. ManageInventory is rechecked on manual confirmation. The stock_changes table binds a base-unit snapshot to the shift and branch. The SQLite writer transaction checks stale values and persists the movement and consumed flag together. Low inventory means balance at or below minimum. Product availability is the number of servings possible from the current recipe, evaluated separately for each product. Any low ingredient or zero capacity flags an affected product.
+
+## AWS speech providers
+
+Select STT and TTS independently, defaulting to Deepgram for existing consent. Support Amazon Transcribe Streaming in verified and Free modes and Amazon Polly for optional summaries. Never retry speech with another provider. Keep pyannoteAI, OpenRouter and Cedar unchanged. Check final-only dispatch, disconnects, consent labels, MP3 bounds and provider failures offline. Live credentials, regional availability, cost and language accuracy require separate validation. Python 3.11 requires the older amazon-transcribe client because aws-sdk-transcribe-streaming requires 3.12.

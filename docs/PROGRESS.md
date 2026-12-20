@@ -145,3 +145,7 @@ Live check in an isolated seeded SQLite shop with synthetic English speech, Deep
 ## Voice inventory and consecutive commands
 
 The first OpenRouter text check timed out on restocking, missed a minimum, and misrouted a milk query to credit. After narrowing the inventory tools, five synthetic English text checks returned the expected tool and parameters for restock, item creation with minimum, stock, low products and customer credit. These are agent checks, not microphone measurements.
+
+## AWS speech workflow · 2026-12-20
+
+Added independent Amazon Transcribe Streaming and Amazon Polly options for verified orders, Free mode and opt-in readback. Deepgram remains the default. Backend checks with `uv run --locked pytest -q tests/test_aws_speech.py tests/test_voice.py tests/test_replies.py tests/test_agent.py` outside the sandbox passed 61 tests with 2 skips. The eight AWS tests use doubles. Frontend `pnpm exec tsc -b` passed. Live AWS credentials, latency, recognition quality and Polly playback remain unverified. The Python 3.11 streaming SDK is deprecated.

@@ -15,6 +15,7 @@ type Profile = {
   enrolled: boolean;
   created_at: string | null;
   cloud: boolean;
+  stt_provider: string;
   tts?: boolean;
   needs_replacement?: boolean;
   agent: boolean;
@@ -602,8 +603,8 @@ function Recorder({
               ? order
                 ? guided
                   ? "Try one longer recording. Stop and send when you finish."
-                  : "Say an order, ask how much Kumar owes, or ask how tea sold today. Pause to send. Verified speech goes to Deepgram and text to OpenRouter."
-                : "Only verified audio goes to Deepgram. Transcription only. Your bill stays unchanged."
+                  : `Say an order, ask how much Kumar owes, or ask how tea sold today. Pause to send. Verified speech goes to ${info.stt_provider} and text to OpenRouter.`
+                : `Only verified audio goes to ${info.stt_provider}. Transcription only. Your bill stays unchanged.`
               : "Test a new phrase with pyannoteAI. No transcription."}
       </p>
       {blocked ? (
@@ -766,7 +767,7 @@ function Recorder({
                     : cloud
                       ? order
                         ? "Verify and run command"
-                        : "Verify and send to Deepgram"
+                        : `Verify and send to ${info.stt_provider}`
                       : "Verify with pyannoteAI"}
               </Button>
             </form>

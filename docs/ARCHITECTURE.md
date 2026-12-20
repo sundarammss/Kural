@@ -8,7 +8,7 @@ flowchart LR
  API --> Services[Domain services]
  API --> Local[PyAV / enrollment quality checks]
  Local -->|consented audio| Cloud[pyannoteAI voiceprint and identify]
- Cloud -->|matched speech after Cedar approval| STT[Deepgram STT]
+ Cloud -->|matched speech after Cedar approval| STT[Amazon Transcribe Streaming or Deepgram]
  STT --> Agent[Strands]
  Agent <--> Chat[OpenRouter chat]
  Agent --> Tools[Scoped tools]

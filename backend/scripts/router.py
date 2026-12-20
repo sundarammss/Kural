@@ -1,4 +1,4 @@
-"""Explicit opt-in Deepgram check with a verified command."""
+"""Explicit opt-in transcription check with a verified command."""
 
 import argparse
 import asyncio
@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from app.core import Failure, Settings
-from app.speech import DeepgramSTT, configured
+from app.speech import configured, provider
 from scripts.audio import Speaker, decode, unit
 from scripts.measure import timed
 
@@ -37,12 +37,12 @@ def main():
         p.error("Provide three references, a separate command and explicit consent")
     settings = Settings()
     if not configured(settings) or settings.voice_accept_threshold is None:
-        p.error("Configure DEEPGRAM_API_KEY and VOICE_ACCEPT_THRESHOLD")
+        p.error("Configure the selected STT provider and VOICE_ACCEPT_THRESHOLD")
 
     def send(audio):
-        with timed("deepgram_stt"):
+        with timed(f"{settings.stt_provider}_stt"):
             try:
-                text = asyncio.run(DeepgramSTT(settings).transcribe(audio))
+                text = asyncio.run(provider(settings).transcribe(audio))
             except Failure as exc:
                 raise SystemExit(str(exc)) from exc
         print("characters", len(text))

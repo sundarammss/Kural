@@ -1,12 +1,16 @@
 """Short, opt-in readbacks of completed, authorized voice results."""
 
 import asyncio
+from contextlib import closing
 from time import perf_counter
 from typing import Protocol
 from urllib.parse import urlsplit
 
+import boto3
 import httpx
 import structlog
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 from app.core import Failure, Settings
 from app.identity import Json
@@ -59,6 +63,14 @@ class TextToSpeechProvider(Protocol):
 
 
 def configured(s: Settings) -> bool:
+    if s.tts_provider == "aws":
+        return s.tts_enabled and bool(
+            s.aws_polly_voice_id.strip() and s.aws_polly_engine.strip()
+        )
+    return deepgram_configured(s)
+
+
+def deepgram_configured(s: Settings) -> bool:
     try:
         url = urlsplit(s.deepgram_tts_url)
         _ = url.port
@@ -85,7 +97,7 @@ class DeepgramTTS:
 
     async def speak(self, text: str) -> bytes:
         s = self.s
-        if not configured(s) or not s.deepgram_api_key:
+        if not deepgram_configured(s) or not s.deepgram_api_key:
             raise Failure(503, "Spoken replies unavailable")
         start = perf_counter()
         attempt = 0
@@ -150,3 +162,52 @@ class DeepgramTTS:
                 ms=round((perf_counter() - start) * 1000),
             )
         raise Failure(503, "Speech unavailable")
+
+
+class AmazonPolly:
+    def __init__(self, settings: Settings):
+        self.s = settings
+
+    def _synthesize(self, text: str) -> bytes:
+        s = self.s
+        config = Config(
+            connect_timeout=s.connect_timeout_seconds,
+            read_timeout=s.tts_timeout_seconds,
+            retries={"total_max_attempts": 1},
+        )
+        with closing(
+            boto3.Session().client("polly", region_name=s.aws_region, config=config)
+        ) as client:
+            result = client.synthesize_speech(
+                Text=text,
+                TextType="text",
+                VoiceId=s.aws_polly_voice_id,
+                Engine=s.aws_polly_engine,
+                OutputFormat="mp3",
+            )
+            with closing(result["AudioStream"]) as stream:
+                if result.get("ContentType") != "audio/mpeg":
+                    raise Failure(502, "Invalid speech response")
+                data = bytearray()
+                for chunk in stream.iter_chunks(chunk_size=65536):
+                    data.extend(chunk)
+                    if len(data) > 2_000_000:
+                        raise Failure(502, "Speech response too large")
+                if not data:
+                    raise Failure(502, "Empty speech response")
+                return bytes(data)
+
+    async def speak(self, text: str) -> bytes:
+        if self.s.tts_provider != "aws" or not configured(self.s):
+            raise Failure(503, "Spoken replies unavailable")
+        try:
+            async with asyncio.timeout(self.s.tts_timeout_seconds):
+                return await asyncio.to_thread(self._synthesize, text)
+        except TimeoutError as exc:
+            raise Failure(504, "Speech synthesis timed out") from exc
+        except (BotoCoreError, ClientError, OSError, KeyError, ValueError) as exc:
+            raise Failure(502, "Amazon Polly synthesis failed") from exc
+
+
+def provider(s: Settings) -> TextToSpeechProvider:
+    return AmazonPolly(s) if s.tts_provider == "aws" else DeepgramTTS(s)
