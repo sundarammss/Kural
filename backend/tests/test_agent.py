@@ -150,6 +150,35 @@ def turn(pos, requests, previous=None, headers=None, wrong=False):
         return apply(db, actor, pos.settings, "cmd", proof, requests, previous)
 
 
+def test_pronunciation_matches_only_unique_catalog_items():
+    menu = [{"name": "Bajji"}, {"name": "Coffee"}, {"name": "Vadai"}]
+    assert match("Budji!", menu) == menu[0]
+    assert match("cofee", menu) == menu[1]
+    assert match("wadai", menu) == menu[2]
+    assert match("budji", [*menu, {"name": "Budji"}])["name"] == "Budji"
+    with pytest.raises(Failure, match="clarify"):
+        match("budji", [*menu, {"name": "Bhaji"}])
+    with pytest.raises(Failure, match="Unknown"):
+        match("budji", menu[1:])
+
+
+def test_misheard_snack_draft(pos):
+    before = pos.balances()
+    result = turn(
+        pos,
+        [
+            Request(action="add_item", product="budji", quantity=2),
+            Request(action="add_item", product="tea", quantity=1),
+        ],
+    )
+    assert result["draft"]["total_paise"] == 3200
+    preview = pos.preview(result["draft"])
+    assert pos.balances() == before
+    assert pos.confirm(preview).status_code == 200
+    assert pos.confirm(preview).status_code == 200
+    assert pos.balances()["Bajji"] == before["Bajji"] - 2
+
+
 def test_draft(pos):
     initial = pos.balances()
     calls = [
@@ -206,9 +235,7 @@ def test_voice_to_draft(pos, monkeypatch):
 
     from pydantic import SecretStr
     from test_checkout import PASSWORD, ROOT
-    from test_voice import COMMAND, PROFILE, Encoder, config, files, wav
-
-    from app.diarization import Turn
+    from test_voice import COMMAND, PROFILE, Encoder, config, files, mock_pyannote, wav
 
     c = pos.client
     v = c.app.state.voice
@@ -218,11 +245,10 @@ def test_voice_to_draft(pos, monkeypatch):
     s.voice_reject_threshold = 0.2
     s.voice_encryption_key = synthetic.voice_encryption_key
     s.openrouter_api_key = synthetic.openrouter_api_key
-    s.smallest_api_key = synthetic.smallest_api_key
+    s.deepgram_api_key = synthetic.deepgram_api_key
     s.agent_model = "test"
     s.pyannote_api_key = SecretStr("test")
-    v.diarizer = AsyncMock()
-    v.diarizer.turns.return_value = [Turn(speaker="A", start=0.0, end=1.0625)]
+    v.diarizer = mock_pyannote()
     v.encoder = Encoder()
     transcripts = iter(
         [
@@ -235,17 +261,22 @@ def test_voice_to_draft(pos, monkeypatch):
         ]
     )
 
-    async def pulse(url, **kwargs):
-        assert kwargs["additional_headers"]["Authorization"] == "Bearer pulse-test"
+    async def deepgram(url, **kwargs):
+        assert kwargs["additional_headers"]["Authorization"] == "Token deepgram-test"
         ws = AsyncMock()
         ws.__aiter__.return_value = [
             json.dumps(
-                {"is_final": True, "is_last": True, "transcript": next(transcripts)}
-            )
+                {
+                    "type": "Results",
+                    "is_final": True,
+                    "channel": {"alternatives": [{"transcript": next(transcripts)}]},
+                }
+            ),
+            json.dumps({"type": "Metadata"}),
         ]
         return ws
 
-    monkeypatch.setattr("app.speech.connect", pulse)
+    monkeypatch.setattr("app.speech.connect", deepgram)
     responses = iter(
         [
             [add(), add("coffee", 1), add("vadai", 3)],
@@ -259,7 +290,7 @@ def test_voice_to_draft(pos, monkeypatch):
 
     def chat(req):
         assert req.headers["authorization"] == "Bearer dummy"
-        assert "pulse-test" not in req.content.decode()
+        assert "deepgram-test" not in req.content.decode()
         return stream(next(responses))
 
     v.agent = RouterAgent(s, httpx2.MockTransport(chat))
@@ -277,6 +308,7 @@ def test_voice_to_draft(pos, monkeypatch):
             "X-Grant-ID": grant,
             "X-Confirm": "yes",
             "X-Enrollment-Consent": "yes",
+            "X-Pyannote-Consent": "yes",
         },
         files=files(*[wav(n) for n in range(48000, 48003)]),
     )
@@ -288,7 +320,7 @@ def test_voice_to_draft(pos, monkeypatch):
             **pos.cash,
             "X-Command-ID": uid,
             "X-Interpret": "yes",
-            "X-Diarization-Consent": "yes",
+            "X-Pyannote-Consent": "yes",
             "X-Transcription-Consent": "yes",
         }
         if draft:
@@ -307,13 +339,36 @@ def test_voice_to_draft(pos, monkeypatch):
         pytest.fail("job timed out")
 
     before = pos.balances()
-    assert run(18000)["state"] == "REJECTED"
-    v.diarizer.turns.assert_not_awaited()
+    v.tts.speak = AsyncMock(return_value=b"mp3")
+
+    def reply(job, auth):
+        return c.post(
+            COMMAND + "/" + job["command_id"] + "/reply",
+            headers={**auth, "X-Speech-Consent": "yes"},
+        )
+
+    rejected = run(18000)
+    assert rejected["state"] == "REJECTED"
+    assert reply(rejected, pos.cash).status_code == 404
+    v.diarizer.identify.assert_awaited_once()
     first = run(17000)
     assert first.get("authorized"), first
     assert first["speaker_path"] == "pyannote"
     assert first["transcript"] == "Rendu tea, oru coffee, moonu vadai"
     assert first["draft"]["total_paise"] == 7400
+    assert "_profile" not in first
+    assert reply(first, pos.manager).status_code == 404
+    assert (
+        c.post(
+            COMMAND + "/" + first["command_id"] + "/reply", headers=pos.cash
+        ).status_code
+        == 422
+    )
+    v.tts.speak.assert_not_awaited()
+    audio = reply(first, pos.cash)
+    assert audio.content == b"mp3"
+    assert audio.headers["cache-control"] == "no-store"
+    assert "74 rupees" in v.tts.speak.await_args.args[0]
     changed = run(17001, first["command_id"])
     assert changed["draft"]["total_paise"] == 6400
     assert changed["draft"]["id"] == first["draft"]["id"]
@@ -324,7 +379,7 @@ def test_voice_to_draft(pos, monkeypatch):
     other = pos.draft(auth=pos.manager)
     assert run(17005, draft=other)["code"] == 403
     assert pos.balances() == before
-    assert v.diarizer.turns.await_count == 6
+    assert v.diarizer.identify.await_count == 7
     preview = pos.preview(restored, "Cash")
     receipt = pos.confirm(preview).json()
     assert receipt["total_paise"] == 7400
@@ -356,7 +411,7 @@ def test_voice_to_draft(pos, monkeypatch):
                 action="ExportReport", channel="VOICE", outcome="DENY"
             )
         )
-    s.smallest_api_key = None
+    s.deepgram_api_key = None
     assert (
         pos.confirm(pos.preview(pos.draft([pos.item("Tea", 1)])), "manual").status_code
         == 200
@@ -456,3 +511,56 @@ async def test_whole_order(pos):
     items[1]["price_paise"] = 1
     with pytest.raises(Failure):
         await agent.interpret("abc", "order")
+
+
+def test_free_agent(pos, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from pydantic import SecretStr
+
+    from app import dictation
+    from app.replies import summary
+
+    v = pos.client.app.state.voice
+    v.s.openrouter_api_key = SecretStr("test")
+    v.s.agent_model = "test"
+    v.agent.interpret = AsyncMock()
+    v.diarizer.identify = AsyncMock()
+    monkeypatch.setattr(dictation, "relay", AsyncMock(return_value="final speech"))
+
+    def run(auth, call, **extra):
+        v.agent.interpret.return_value = [call]
+        with pos.client.websocket_connect("/api/v1/voice/dictation") as ws:
+            ws.send_json(
+                {
+                    "token": auth["Authorization"][7:],
+                    "consent": True,
+                    "interpret": True,
+                    **extra,
+                }
+            )
+            assert ws.receive_json() == {"transcript": "final speech"}
+            return ws.receive_json()
+
+    before = pos.balances()
+    first = run(pos.cash, Request(action="add_item", product="tea", quantity=2))["job"]
+    assert first["authorized"] and not first["verified"]
+    assert "24 rupees" in summary(first)
+    corrected = run(
+        pos.cash,
+        Request(action="set_quantity", product="last", quantity=3),
+        previous=first["command_id"],
+    )["job"]
+    assert corrected["draft"]["id"] == first["draft"]["id"]
+    assert corrected["draft"]["total_paise"] == 3600
+    assert "sales" in run(pos.cash, Request(action="get_sales"))["job"]
+    due = Request(action="get_due", customer="Kumar")
+    assert "error" in run(pos.cash, due)
+    assert "due" in run(pos.manager, due)["job"]
+    assert "error" in run(pos.manager, Request(action="export_report"))
+    assert pos.balances() == before
+    v.diarizer.identify.assert_not_called()
+    with transaction(pos.engine) as db:
+        audits = db.scalars(select(AuditLog).where(AuditLog.channel == "FREE")).all()
+        assert any(a.action == "CreateDraft" and a.outcome == "ALLOW" for a in audits)
+        assert any(a.action == "ViewCredit" and a.outcome == "DENY" for a in audits)

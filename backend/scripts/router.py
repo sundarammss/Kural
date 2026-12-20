@@ -1,4 +1,4 @@
-"""Explicit opt-in Smallest AI Pulse check with a verified command."""
+"""Explicit opt-in Deepgram check with a verified command."""
 
 import argparse
 import asyncio
@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from app.core import Failure, Settings
-from app.speech import SmallestAI, configured
+from app.speech import DeepgramSTT, configured
 from scripts.audio import Speaker, decode, unit
 from scripts.measure import timed
 
@@ -37,12 +37,12 @@ def main():
         p.error("Provide three references, a separate command and explicit consent")
     settings = Settings()
     if not configured(settings) or settings.voice_accept_threshold is None:
-        p.error("Configure SMALLEST_API_KEY and VOICE_ACCEPT_THRESHOLD")
+        p.error("Configure DEEPGRAM_API_KEY and VOICE_ACCEPT_THRESHOLD")
 
     def send(audio):
-        with timed("smallest_stt"):
+        with timed("deepgram_stt"):
             try:
-                text = asyncio.run(SmallestAI(settings).transcribe(audio))
+                text = asyncio.run(DeepgramSTT(settings).transcribe(audio))
             except Failure as exc:
                 raise SystemExit(str(exc)) from exc
         print("characters", len(text))

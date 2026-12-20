@@ -64,28 +64,15 @@ def decode_bytes(data: bytes, limit: int, seconds: int) -> Vector:
     return x
 
 
-class Speaker:
-    def __init__(
-        self,
-        source: str,
-        folder: Path,
-        threads: int,
-        revision: str | None = None,
-        online: bool = False,
-    ) -> None:
+class SpeechDetector:
+    """Silero checks enrollment quality only."""
+
+    def __init__(self, threads: int):
         import torch
         from silero_vad import load_silero_vad
-        from speechbrain.inference.classifiers import EncoderClassifier
-        from speechbrain.utils.fetching import FetchConfig
 
         torch.set_num_threads(threads)
         self.vad = load_silero_vad()
-        self.encoder = EncoderClassifier.from_hparams(
-            source=source,
-            fetch_config=FetchConfig(allow_network=online, revision=revision),
-            savedir=str(folder),
-            run_opts={"device": "cpu"},
-        )
 
     def voiced(self, x: Vector) -> Vector:
         import torch
@@ -98,6 +85,27 @@ class Speaker:
             if not spans:
                 return x[:0]
             return np.concatenate([x[s["start"] : s["end"]] for s in spans])
+
+
+class Speaker(SpeechDetector):
+    def __init__(
+        self,
+        source: str,
+        folder: Path,
+        threads: int,
+        revision: str | None = None,
+        online: bool = False,
+    ) -> None:
+        from speechbrain.inference.classifiers import EncoderClassifier
+        from speechbrain.utils.fetching import FetchConfig
+
+        super().__init__(threads)
+        self.encoder = EncoderClassifier.from_hparams(
+            source=source,
+            fetch_config=FetchConfig(allow_network=online, revision=revision),
+            savedir=str(folder),
+            run_opts={"device": "cpu"},
+        )
 
     def embed(self, x: Vector) -> Vector:
         speech = self.voiced(x)

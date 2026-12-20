@@ -6,8 +6,9 @@ One FastAPI process serves a modular monolith. React runs on localhost with a sa
 flowchart LR
  UI[React POS] --> API[FastAPI]
  API --> Services[Domain services]
- API --> Local[PyAV / Silero / ECAPA]
- Local -->|verified only| STT[Smallest AI Pulse STT]
+ API --> Local[PyAV / enrollment quality checks]
+ Local -->|consented audio| Cloud[pyannoteAI voiceprint and identify]
+ Cloud -->|matched speech after Cedar approval| STT[Deepgram STT]
  STT --> Agent[Strands]
  Agent <--> Chat[OpenRouter chat]
  Agent --> Tools[Scoped tools]
@@ -17,7 +18,7 @@ flowchart LR
  Services --> Receipt[Invoice renderer]
 ~~~
 
-One bounded CPU worker loads both models once. Run blocking decode, model and synchronous database work off the event loop. Reject excess inference requests with a retryable busy state. Keep network calls outside transactions. Use a fresh database session per service call. Recheck session validity after every external wait. Manual routes must start and work without model files or cloud credentials.
+One bounded CPU worker loads Silero once for enrollment checks. Run blocking decode, model and synchronous database work off the event loop. Reject excess inference requests with a retryable busy state. Keep network calls outside transactions. Use a fresh database session per service call. Recheck session validity after every external wait. Manual routes must start and work without model files or cloud credentials.
 
 ## Agent tool execution
 

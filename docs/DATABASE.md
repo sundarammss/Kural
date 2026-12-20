@@ -68,3 +68,7 @@ Bills hold creator, shop, branch, shift, version, pricing snapshots and UTC time
 ## Speech revision 71972414d75a
 
 voice_profiles has one encrypted aggregate per employee plus model, key version and creation time. Replacement deletes and inserts atomically with a fresh ID. voice_commands keeps unique session and command ID pairs across restarts for duplicate rejection. These identifiers currently persist for the database lifetime. Neither table stores recordings or transcripts. Job results expire from process memory after four minutes or on restart.
+
+## Credit entries
+
+Revision bce014ac9221 extends the SQLite tender checks on payments and pending_actions and binds optional customer text to a preview. credit_entries records signed paise by branch and normalized customer label. A unique optional bill reference prevents repeat posting. Session and key uniqueness guards retries. Balance is the sum of committed entries. The migration refuses a downgrade that would lose credit records or previews.

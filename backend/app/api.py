@@ -15,8 +15,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
+from starlette.requests import HTTPConnection
 
-from app import audit, billing, catalog, identity, sales
+from app import audit, billing, catalog, credit, identity, sales
 from app.authorization import Actor, validate
 from app.contracts import Change, Hire, Login, Register, StepUp
 from app.core import Failure, Settings, database, transaction
@@ -44,7 +45,7 @@ def create_app(settings: Settings) -> FastAPI:
     attempts: dict[str, deque[float]] = {}
     lock = Lock()
 
-    def throttle(request: Request) -> None:
+    def throttle(request: HTTPConnection) -> None:
         key = request.client.host if request.client else "unknown"
         if "/voice" in request.url.path:
             key = "voice:" + key
@@ -226,6 +227,15 @@ def create_app(settings: Settings) -> FastAPI:
     ) -> Json:
         return catalog.add_stock(db, actor, data)
 
+    @app.post(PREFIX + "/inventory/changes/{key}/confirm")
+    def confirm_stock(
+        key: str,
+        data: catalog.ConfirmStock,
+        actor: Actor = actor_dep,
+        db: Session = db_dep,
+    ) -> Json:
+        return catalog.confirm_stock(db, actor, key)
+
     @app.get(PREFIX + "/inventory/movements")
     def movements(
         ingredient_id: str | None = None, actor: Actor = actor_dep, db: Session = db_dep
@@ -280,6 +290,22 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get(PREFIX + "/bills/{key}/invoice", response_class=HTMLResponse)
     def invoice(key: str, actor: Actor = actor_dep, db: Session = db_dep) -> str:
         return sales.receipt(db, actor, key)
+
+    @app.get(PREFIX + "/credit")
+    def ledger(
+        customer: str | None = None, actor: Actor = actor_dep, db: Session = db_dep
+    ) -> Json:
+        return credit.ledger(db, actor, customer)
+
+    @app.post(PREFIX + "/credit")
+    def adjustment(
+        data: credit.Adjustment,
+        idempotency_key: Annotated[str, Header(min_length=1, max_length=128)],
+        actor: Actor = actor_dep,
+        db: Session = db_dep,
+    ) -> Json:
+        delta = data.amount_paise if data.kind == "charge" else -data.amount_paise
+        return credit.record(db, actor, data.customer, delta, idempotency_key)
 
     @app.get(PREFIX + "/reports/sales")
     def report(

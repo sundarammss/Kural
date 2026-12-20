@@ -733,3 +733,60 @@ dialog blockquote {
 .voice audio {
   width: 100%;
 }
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.metrics > div {
+  background: #eff6f2;
+  padding: 14px;
+  border-radius: 10px;
+  color: #4a635a;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.metrics b {
+  display: block;
+  font-size: 19px;
+  color: #005e51;
+  margin-top: 6px;
+}
+.performance progress {
+  width: 100%;
+  height: 7px;
+  accent-color: #087766;
+}
+.methods {
+  flex-wrap: wrap;
+}
+.credit-name {
+  width: 100%;
+  border: 1px solid var(--border);
+  padding: 10px;
+  border-radius: 8px;
+  background: white;
+}
+@media (max-width: 1200px) {
+  nav {
+    overflow-x: auto;
+  }
+  nav a {
+    padding-inline: 9px;
+  }
+}
+@media (max-width: 500px) {
+  .metrics {
+    grid-template-columns: 1fr;
+  }
+  .metrics > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px;
+  }
+  .metrics b {
+    margin: 0;
+  }
+}

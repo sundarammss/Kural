@@ -13,7 +13,16 @@ from app.authorization import Actor, Target, require
 from app.contracts import Input
 from app.core import Failure
 from app.identity import Json, current, iso
-from app.models import Alias, Bill, Ingredient, Movement, Product, Recipe, uid
+from app.models import (
+    Alias,
+    Bill,
+    Ingredient,
+    Movement,
+    Product,
+    Recipe,
+    StockChange,
+    uid,
+)
 
 Name = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
@@ -221,3 +230,139 @@ def products(
         if (not category or p["category"] == category)
         and any(q.casefold() in name.casefold() for name in [p["name"], *p["aliases"]])
     ]
+
+
+class ConfirmStock(Input):
+    confirm: Literal[True]
+
+
+def prepare_stock(
+    db: Session,
+    actor: Actor,
+    existing: Json | None,
+    name: str,
+    unit: Unit,
+    quantity: str,
+    minimum: str,
+    ttl: int,
+) -> Json:
+    branch = actor.employee.branch_id
+    require(db, actor, "PrepareInventory", target(actor, "Inventory", branch))
+    shift = current(db, actor)
+    if not shift:
+        raise Failure(403, "Start a shift first")
+    base, delta = convert(quantity, unit)
+    _, threshold = convert(minimum, unit)
+    opening = 0
+    if existing:
+        if base != existing["unit"] or not delta:
+            raise Failure(
+                422, f"Give a positive amount compatible with {existing['unit']}."
+            )
+        name = existing["name"]
+        opening = existing["balance"]
+        threshold = existing["minimum"]
+    elif any(r["name"].casefold() == name.casefold() for r in inventory(db, actor)):
+        raise Failure(409, "Item exists. Ask to add stock instead.")
+    if opening + delta > 1_000_000_000:
+        raise Failure(422, "Stock limit exceeded")
+    change = StockChange(
+        branch_id=branch,
+        shift_id=shift.id,
+        ingredient_id=existing["id"] if existing else None,
+        name=name,
+        unit=base,
+        opening=opening,
+        delta=delta,
+        minimum=threshold,
+        expires=int(time()) + ttl,
+    )
+    db.add(change)
+    db.flush()
+    return {
+        "id": change.id,
+        "create": existing is None,
+        "name": name,
+        "unit": base,
+        "opening": opening,
+        "delta": delta,
+        "minimum": threshold,
+        "balance": opening + delta,
+    }
+
+
+def confirm_stock(db: Session, actor: Actor, key: str) -> Json:
+    # The request transaction holds SQLite's writer lock through the movement and consumption.
+    change = db.get(StockChange, key)
+    shift = current(db, actor)
+    if (
+        not change
+        or change.branch_id != actor.employee.branch_id
+        or not shift
+        or change.shift_id != shift.id
+    ):
+        raise Failure(404, "Inventory preview unavailable")
+    require(
+        db,
+        actor,
+        "ManageInventory",
+        target(actor, "Inventory", change.ingredient_id or key),
+        confirmed=True,
+    )
+    if change.consumed:
+        return {
+            "name": change.name,
+            "unit": change.unit,
+            "balance": change.opening + change.delta,
+        }
+    if change.expires <= int(time()):
+        raise Failure(409, "Preview expired. Repeat the stock request.")
+    if change.ingredient_id:
+        item = db.get(Ingredient, change.ingredient_id)
+        if not item or (
+            item.branch_id,
+            item.name,
+            item.unit,
+            item.balance,
+            item.minimum,
+        ) != (
+            change.branch_id,
+            change.name,
+            change.unit,
+            change.opening,
+            change.minimum,
+        ):
+            raise Failure(409, "Stock changed. Request a fresh preview.")
+        item.balance += change.delta
+        db.add(
+            Movement(
+                branch_id=item.branch_id,
+                ingredient_id=item.id,
+                delta=change.delta,
+                occurred=int(time()),
+            )
+        )
+    else:
+        if any(
+            r["name"].casefold() == change.name.casefold() for r in inventory(db, actor)
+        ):
+            raise Failure(409, "Item already exists. Check inventory.")
+        add_stock(
+            db,
+            actor,
+            StockInput.model_validate(
+                {
+                    "name": change.name,
+                    "unit": change.unit,
+                    "opening": str(change.delta),
+                    "minimum": str(change.minimum),
+                    "confirm": True,
+                }
+            ),
+        )
+    change.consumed = True
+    return {
+        "name": change.name,
+        "unit": change.unit,
+        "balance": change.opening + change.delta,
+    }

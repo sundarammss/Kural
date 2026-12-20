@@ -3,7 +3,12 @@ forbid(principal, action, resource)
 unless {
     context.active && context.registered && resource in context.shop &&
     (principal in Role::"OWNER" || resource in context.branch) &&
-    (context.channel == "REST" || (context.channel == "VOICE" && context.verified))
+    (context.channel == "REST" || (context.channel == "VOICE" && context.verified) ||
+        (context.channel == "FREE" && context.shifted && action in [
+            Action::"FreeTranscribe", Action::"ViewProducts", Action::"ViewStock",
+            Action::"CreateDraft", Action::"ModifyDraft", Action::"Discount",
+            Action::"ShiftSales", Action::"BranchSales", Action::"ShopSales", Action::"ViewCredit", Action::"PrepareInventory"
+        ]))
 };
 
 permit(principal, action in [Action::"Self", Action::"Logout", Action::"StartShift",
@@ -26,3 +31,7 @@ when { context.confirmed && context.stepped && context.channel == "REST" };
 
 permit(principal, action == Action::"Transcribe", resource)
 when { principal == resource && context.shifted && context.channel == "VOICE" && context.verified };
+
+// Free mode has no biometric proof and can only read or prepare proposals.
+permit(principal, action == Action::"FreeTranscribe", resource)
+when { principal == resource && context.shifted && (context.channel == "REST" || context.channel == "FREE") };

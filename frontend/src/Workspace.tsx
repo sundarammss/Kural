@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
+  BookOpen,
   Store,
   Mic,
   LayoutGrid,
@@ -27,6 +28,7 @@ const links = [
   ["/", "Counter", LayoutGrid],
   ["/voice", "Voice", Mic],
   ["/inventory", "Inventory", Boxes],
+  ["/credit", "Credit", BookOpen],
   ["/sales", "Sales", ChartNoAxesCombined],
   ["/employees", "Employees", Users],
   ["/audit", "Audit", ShieldCheck],
@@ -124,10 +126,11 @@ function Workspace({ user, cache }: { user: Session; cache: QueryClient }) {
           </span>
           <nav>
             {links
-              .filter(
-                ([to]) =>
-                  emp.role === "OWNER" ||
-                  !["/employees", "/audit"].includes(to),
+              .filter(([to]) =>
+                to === "/credit"
+                  ? emp.role !== "CASHIER"
+                  : emp.role === "OWNER" ||
+                    !["/employees", "/audit"].includes(to),
               )
               .map(([to, label, Icon]) => (
                 <Link
@@ -160,7 +163,7 @@ function Workspace({ user, cache }: { user: Session; cache: QueryClient }) {
       </header>
       <main className="workspace">
         <div hidden={path !== "/"}>
-          <Counter active={path === "/"} />
+          <Counter active={path === "/"} canCredit={emp.role !== "CASHIER"} />
         </div>
         {path === "/voice" ? (
           <Voice employee={emp.id} shift />

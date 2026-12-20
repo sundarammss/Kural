@@ -84,3 +84,29 @@ test("phone checkout and drawer keyboard dismissal", async ({ page }) => {
   await page.getByText("Confirm bill").click();
   await expect(page.getByText("Sale recorded")).toBeVisible();
 });
+
+test("credit sales, diagnostics and a partial repayment", async ({ page }) => {
+  await login(page, "owner");
+  for (const item of ["Vadai", "Coffee"]) {
+    await page.getByLabel("Add " + item, { exact: true }).click();
+    await page.getByRole("button", { name: "Credit", exact: true }).click();
+    await page.getByLabel("Credit customer").fill("Kumar");
+    await page.getByText("Review bill").click();
+    await expect(page.getByRole("dialog")).toContainText("Kumar");
+    await page.getByText("Confirm credit sale").click();
+    await page.getByRole("button", { name: "New order" }).click();
+  }
+  await page.getByRole("link", { name: "Credit" }).click();
+  await expect(page.locator(".summary")).toContainText("₹30");
+  await page.getByText("View ledger").click();
+  await page.getByLabel("Amount in rupees").fill("10");
+  await page.getByText("Record repayment").click();
+  await page.getByText("Confirm entry").click();
+  await expect(page.locator(".summary")).toContainText("₹20");
+  await page.getByRole("link", { name: "Sales" }).click();
+  await expect(page.locator(".metrics")).toContainText("₹30");
+  await expect(page.locator(".performance").first()).toContainText("sold");
+  await page.getByText("End shift", { exact: true }).click();
+  await page.getByText("Confirm end shift").click();
+  await expect(page.getByText("Start shift")).toBeVisible();
+});

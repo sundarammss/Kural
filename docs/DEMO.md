@@ -1,10 +1,10 @@
 # M7 live walkthrough
 
-1. Seed Kural Tea Stall, set zero tax and no discount, warm cached models and confirm provider access. Record starting balances and daily sales. Use a fresh demo employee created by the owner.
+1. Seed Kural Tea Stall, set zero tax and no discount, confirm provider access. Record starting balances and daily sales. Use a fresh demo employee created by the owner.
 2. Sign in as that employee, consent, read and accept three prompted sentences, then confirm enrollment with the account password, sign out and sign in again. Start a shift. Check microphone and profile status.
-3. From Counter select Speak, choose Record phrase and say “Rendu tea, oru coffee, moonu vadai.” Choose Stop recording and Verify and run command. Show speaker result, transcript, item resolution and authorization. Expect 2 × ₹12 tea, 1 × ₹20 coffee and 3 × ₹10 vadai. Check ₹74 and unchanged inventory before confirmation.
-4. Choose Back to bill, Cash, Review bill and Confirm bill. Print the invoice. Retry the same request. Show one receipt, one payment and one sale audit. With prepared vadai tracked by piece, expect milk −260 ml, sugar −30 g, tea powder −6 g, coffee powder −5 g and vadai −3 pieces.
-5. Ask an unrelated consenting speaker to say “Cancel the previous bill.” Expect local rejection, zero uploads and unchanged state. Record any false acceptance as a failed trial.
+3. From Counter select Speak and say “Rendu tea, oru coffee, moonu vadai.” Pause or choose Stop and send order. The review opens automatically. Compare the transcript with 2 × ₹12 tea, 1 × ₹20 coffee and 3 × ₹10 vadai. Check ₹74 and unchanged inventory before confirmation.
+4. Check Cash and choose Confirm bill once. Print the invoice. Show one receipt, one payment and one sale audit. Expect milk −260 ml, sugar −30 g, tea powder −6 g, coffee powder −5 g and vadai −3 pieces. For a separate pronunciation check, “two budji” should show two Bajji for ₹20. Choose Edit bill to correct or discard the draft.
+5. Ask an unrelated consenting speaker to say “Cancel the previous bill.” Expect pyannoteAI rejection, zero STT or agent requests and unchanged state. Record any false acceptance as a failed trial.
 6. Have the enrolled cashier request “Send today's revenue report to my email.” Show Cedar denial and audit. Verify no export or mail. End shift and sign out.
 7. Sign in as owner. Confirm today's sales increased by ₹74 and drill into the receipt. Demonstrate manual entry during provider outage separately. Label any failed live step honestly.
 
@@ -36,3 +36,7 @@ Run the backend setup from README. The manual steps work without cloud services.
 Run the real application using README and complete [voice setup](AI_PIPELINE.md#m5-setup) first. Confirm participant consent for both providers, microphone access on localhost or HTTPS, calibration, voice key and provider availability. Do not use scripts.ui_test_server for a live demo. Its synthetic test worker replaces all three AI stages. For an existing manual draft use the product name for corrections. “Make that two instead” requires a recent voice draft with a known last product. Use the same Counter microphone for the speaker rejection and export attempts. A denial must leave the draft unchanged. Check ExportReport and ConfirmBill in the owner audit log.
 
 Check duplicate confirmation using the same action and key against the isolated backend test. Never collect a payment twice. From backend run `uv run pytest tests/test_agent.py::test_voice_to_draft -q`. From frontend run `pnpm exec playwright test e2e/voice.spec.ts`. These exercise local integration with test doubles. Live acceptance requires the physical speaker and provider steps above.
+
+## Customer credit
+
+As owner with an active shift, use Speak for “One vadai on Kumar's credit” and confirm the ₹10 bill. Then try “Add one coffee to Kumar's credit” and confirm ₹20. Ask “How much does Kumar owe?” Check ₹30 in Credit on a new account. Record a ₹10 repayment and verify ₹20 remains. Check Sales, then ask “How did coffee sell today?” and “How was my day?” Both bills count once regardless of collection. Use a unique customer label for each person.

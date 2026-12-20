@@ -5,13 +5,15 @@ from collections.abc import AsyncGenerator, Callable
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, Request, Response, WebSocket
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
+from starlette.requests import HTTPConnection
 
 from app.contracts import Input
 from app.core import Failure
+from app.dictation import dictate
 from app.identity import Json
 from app.proposals import DraftRef
 from app.voice import Credentials, Voice
@@ -64,8 +66,14 @@ async def samples(request: Request, count: int, limit: int) -> list[bytes]:
         await form.close()
 
 
-def routes(service: Voice, throttle: Callable[[Request], None]) -> APIRouter:
+def routes(service: Voice, throttle: Callable[[HTTPConnection], None]) -> APIRouter:
     router = APIRouter()
+    active_streams: set[str] = set()
+
+    @router.websocket("/voice/dictation")
+    async def free_mode(ws: WebSocket) -> None:
+        await dictate(ws, service, throttle, active_streams)
+
     bearer = HTTPBearer(auto_error=False)
 
     async def credentials(
@@ -99,6 +107,7 @@ def routes(service: Voice, throttle: Callable[[Request], None]) -> APIRouter:
 
     @router.post("/me/voice-profile", dependencies=[Depends(throttle)])
     async def enroll(
+        x_pyannote_consent: Annotated[Literal["yes"], Header()],
         request: Request,
         x_grant_id: Annotated[str, Header(min_length=1)],
         x_confirm: Annotated[Literal["yes"], Header()],
@@ -112,7 +121,11 @@ def routes(service: Voice, throttle: Callable[[Request], None]) -> APIRouter:
         return service.manage(c, data.grant_id)
 
     @router.post("/me/voice-test", dependencies=[Depends(throttle)])
-    async def test(request: Request, c: Credentials = auth_dep) -> Json:
+    async def test(
+        x_pyannote_consent: Annotated[Literal["yes"], Header()],
+        request: Request,
+        c: Credentials = auth_dep,
+    ) -> Json:
         clips = await upload(request, c, 1)
         return await service.test(c, clips[0])
 
@@ -121,7 +134,7 @@ def routes(service: Voice, throttle: Callable[[Request], None]) -> APIRouter:
         request: Request,
         x_command_id: Annotated[UUID, Header()],
         x_transcription_consent: Annotated[Literal["yes"], Header()],
-        x_diarization_consent: Annotated[Literal["yes"] | None, Header()] = None,
+        x_pyannote_consent: Annotated[Literal["yes"], Header()],
         x_interpret: Annotated[Literal["yes"] | None, Header()] = None,
         x_previous_command: Annotated[UUID | None, Header()] = None,
         x_draft_id: Annotated[UUID | None, Header()] = None,
@@ -145,7 +158,6 @@ def routes(service: Voice, throttle: Callable[[Request], None]) -> APIRouter:
             x_interpret == "yes",
             str(x_previous_command) if x_previous_command else None,
             draft,
-            x_diarization_consent == "yes",
         )
 
     @router.get("/voice/commands/{command_id}")
@@ -154,6 +166,18 @@ def routes(service: Voice, throttle: Callable[[Request], None]) -> APIRouter:
         value = service.jobs.get((session, str(command_id)))
         if not value:
             raise Failure(404, "Command unavailable")
-        return value.copy()
+        return {key: item for key, item in value.items() if not key.startswith("_")}
+
+    @router.post("/voice/commands/{command_id}/reply", dependencies=[Depends(throttle)])
+    async def reply(
+        command_id: UUID,
+        x_speech_consent: Annotated[Literal["yes"], Header()],
+        c: Credentials = auth_dep,
+    ) -> Response:
+        text = await asyncio.to_thread(service.reply_text, c, str(command_id))
+        audio = await service.tts.speak(text)
+        return Response(
+            audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"}
+        )
 
     return router

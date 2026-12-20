@@ -67,6 +67,20 @@ class VoiceProof:
 
 
 @dataclass(frozen=True)
+class FreeTurn:
+    session_id: str
+    employee_id: str
+    shift_id: str
+    command_id: str
+
+
+def channel(command: str | None, proof: VoiceProof | FreeTurn | None) -> str:
+    if isinstance(proof, FreeTurn):
+        return "FREE"
+    return "VOICE" if command is not None or proof is not None else "REST"
+
+
+@dataclass(frozen=True)
 class Decision:
     allowed: bool
     reason: str
@@ -105,7 +119,7 @@ def decide(
     *,
     confirmed: bool = False,
     grant: Grant | None = None,
-    voice: VoiceProof | None = None,
+    voice: VoiceProof | FreeTurn | None = None,
     command_id: str | None = None,
 ) -> Decision:
     e, s = actor.employee, actor.session
@@ -124,6 +138,13 @@ def decide(
             Shift.employee_id == e.id, Shift.session_id == s.id, Shift.ended.is_(None)
         )
     )
+    if isinstance(voice, FreeTurn) and (
+        voice.session_id != s.id
+        or voice.employee_id != e.id
+        or voice.shift_id != shift
+        or voice.command_id != command_id
+    ):
+        return Decision(False, "invalid_free_turn")
     principal = ref("Employee", e.id)
     resource = ref(target.kind, target.id)
     shop = ref("Shop", e.shop_id)
@@ -179,9 +200,9 @@ def decide(
         ),
         "confirmed": confirmed,
         "stepped": stepped,
-        "channel": "VOICE" if command_id is not None or voice is not None else "REST",
+        "channel": channel(command_id, voice),
         "verified": bool(
-            voice
+            isinstance(voice, VoiceProof)
             and command_id
             and voice.session_id == s.id
             and voice.command_id == command_id
@@ -209,7 +230,7 @@ def require(
     *,
     confirmed: bool = False,
     grant_id: str | None = None,
-    voice: VoiceProof | None = None,
+    voice: VoiceProof | FreeTurn | None = None,
     command_id: str | None = None,
 ) -> None:
     # A verified tool transaction must never fall back to REST in nested services.
@@ -240,7 +261,7 @@ def require(
         "action": action,
         "resource_type": target.kind,
         "resource_id": target.id,
-        "channel": "VOICE" if voice is not None or command_id is not None else "REST",
+        "channel": channel(command_id, voice),
         "outcome": "ALLOW" if decision.allowed else "DENY",
         "reason": decision.reason,
         "policy_version": VERSION,

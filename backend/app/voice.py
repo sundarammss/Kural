@@ -13,11 +13,12 @@ from pydantic import SecretStr
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from app import proposals, speech
+from app import proposals, replies, speech
 from app.agent import AgentModelProvider, RouterAgent
-from app.authorization import Actor, Target, VoiceProof, decide, require
+from app.audio import SpeechDetector
+from app.authorization import Actor, FreeTurn, Target, VoiceProof, decide, require
 from app.core import Failure, Settings, transaction
-from app.diarization import DiarizationUnavailable, Pyannote, employee_audio
+from app.diarization import MODEL, Identification, Pyannote
 from app.identity import Json, authenticate, current, iso
 from app.models import Grant, VoiceCommand, VoiceProfile
 
@@ -37,16 +38,17 @@ class OwnerReference:
     binding: speech.Binding
     key: SecretStr | None
     expires: int
-    reference: speech.Reference
+    reference: speech.CloudReference
 
 
 class Voice:
     def __init__(self, engine: Engine, settings: Settings):
         self.engine = engine
         self.s = settings
-        self.encoder: speech.SpeakerVerificationProvider | None = None
+        self.encoder: speech.Detector | None = None
         self.diarizer = Pyannote(settings)
-        self.provider: speech.SpeechToTextProvider = speech.SmallestAI(settings)
+        self.tts: replies.TextToSpeechProvider = replies.DeepgramTTS(settings)
+        self.provider: speech.SpeechToTextProvider = speech.DeepgramSTT(settings)
         self.agent: AgentModelProvider = RouterAgent(settings)
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kural-speech")
         self.busy = False
@@ -69,21 +71,37 @@ class Voice:
             actor = authenticate(db, self.s, credentials.token)
             yield db, actor
 
+    def check_provider(self) -> None:
+        if not self.s.pyannote_api_key:
+            raise Failure(503, "Configure PYANNOTE_API_KEY for voice identification.")
+
     def status(self, credentials: Credentials) -> Json:
         with self.scope(credentials) as (db, a):
             require(db, a, "Self", Target.employee(a.employee))
             row = profile(db, a)
             reason = None
             try:
-                speech.threshold(self.s)
+                self.check_provider()
                 speech.key(self.s)
             except Failure as exc:
                 reason = str(exc)
             return {
-                "enrolled": bool(row),
+                "enrolled": bool(
+                    row
+                    and row.model == MODEL
+                    and row.key_version == self.s.voice_key_version
+                ),
+                "needs_replacement": bool(
+                    row
+                    and (
+                        row.model != MODEL
+                        or row.key_version != self.s.voice_key_version
+                    )
+                ),
                 "created_at": iso(row.created) if row else None,
                 "configuration_error": reason,
-                "diarization": bool(self.s.pyannote_api_key),
+                "verification_provider": "pyannoteAI",
+                "tts": replies.configured(self.s),
                 "cloud": speech.configured(self.s),
                 "agent": bool(self.s.openrouter_api_key and self.s.agent_model.strip()),
                 "max_seconds": self.s.max_audio_seconds,
@@ -96,7 +114,7 @@ class Voice:
 
     def reference(
         self, actor: Actor, row: VoiceProfile, binding: speech.Binding
-    ) -> speech.Reference:
+    ) -> speech.CloudReference:
         cached = self.owner_reference
         if (
             actor.employee.role == "OWNER"
@@ -110,7 +128,7 @@ class Voice:
             )
         ):
             return cached.reference
-        decoded = speech.open_reference(self.s, binding, row.ciphertext)
+        decoded = speech.open_cloud(self.s, binding, row.ciphertext)
         if actor.employee.role == "OWNER":
             self.owner_reference = OwnerReference(
                 actor.session.id,
@@ -126,7 +144,7 @@ class Voice:
         return speech.Binding(
             actor.employee.shop_id,
             actor.employee.id,
-            speech.model_id(self.s),
+            MODEL,
             self.s.voice_key_version,
         )
 
@@ -148,7 +166,7 @@ class Voice:
         credentials: Credentials,
         grant: str | None = None,
         command: str | None = None,
-    ) -> tuple[str, speech.Binding, VoiceProfile | None, speech.Reference | None]:
+    ) -> tuple[str, speech.Binding, VoiceProfile | None, speech.CloudReference | None]:
         with self.scope(credentials) as (db, a):
             target = Target.employee(a.employee)
             if grant is not None:
@@ -162,7 +180,7 @@ class Voice:
             else:
                 require(db, a, "Self", target)
             speech.key(self.s)
-            speech.threshold(self.s)
+            self.check_provider()
             row = profile(db, a)
             binding = self.binding(a)
             if grant is None:
@@ -207,7 +225,7 @@ class Voice:
                 db.add(
                     VoiceProfile(
                         employee_id=a.employee.id,
-                        model=speech.model_id(self.s),
+                        model=MODEL,
                         key_version=self.s.voice_key_version,
                         ciphertext=encrypted,
                         created=int(time()),
@@ -216,7 +234,7 @@ class Voice:
             self.clear_owner_reference(a.employee.id)
             return {"enrolled": bool(encrypted)}
 
-    async def infer(self, work: Callable[[speech.SpeakerVerificationProvider], T]) -> T:
+    async def infer(self, work: Callable[[speech.Detector], T]) -> T:
         if self.busy:
             raise Failure(429, "Speech worker busy. Retry shortly.")
         self.busy = True
@@ -224,9 +242,11 @@ class Voice:
         def run() -> T:
             if self.encoder is None:
                 try:
-                    self.encoder = speech.load(self.s)
+                    self.encoder = SpeechDetector(self.s.cpu_threads)
                 except Exception as exc:
-                    raise Failure(503, "Local speaker model unavailable") from exc
+                    raise Failure(
+                        503, "Enrollment speech detector unavailable"
+                    ) from exc
             return work(self.encoder)
 
         task = asyncio.get_running_loop().run_in_executor(self.pool, run)
@@ -260,9 +280,11 @@ class Voice:
 
     async def register(self, c: Credentials, grant: str, clips: list[bytes]) -> Json:
         _, binding, prior, _ = await asyncio.to_thread(self.prepare, c, grant)
-        ciphertext = await self.infer(
-            lambda encoder: speech.enroll(self.s, encoder, binding, clips)
+        audio, hashes = await self.infer(
+            lambda detector: speech.enrollment_audio(self.s, detector, clips)
         )
+        voiceprint = await self.diarizer.voiceprint(audio)
+        ciphertext = speech.seal_cloud(self.s, binding, hashes, voiceprint)
         return await asyncio.to_thread(
             self.manage, c, grant, ciphertext, prior.id if prior else None
         )
@@ -295,15 +317,21 @@ class Voice:
             else:
                 require(db, a, "Self", Target.employee(a.employee))
 
+    async def identify(
+        self, reference: speech.CloudReference, clip: bytes
+    ) -> Identification:
+        audio = await asyncio.to_thread(speech.command_audio, self.s, reference, clip)
+        return await self.diarizer.identify(
+            audio, reference.voiceprint.get_secret_value()
+        )
+
     async def test(self, c: Credentials, clip: bytes) -> Json:
         _, _, row, reference = await asyncio.to_thread(self.prepare, c)
         if not row or reference is None:
             raise Failure(409, "Missing profile")
-        state, _, seconds = await self.infer(
-            lambda encoder: speech.verify_reference(self.s, encoder, reference, clip)
-        )
+        result = await self.identify(reference, clip)
         await asyncio.to_thread(self.recheck, c, row.id)
-        return {"state": state, "speech_seconds": seconds}
+        return {"state": result.verdict, **result.feedback()}
 
     def dispatch(
         self,
@@ -320,25 +348,13 @@ class Voice:
                 raise Failure(409, "Voice profile changed")
             return proposals.apply(db, actor, self.s, command, proof, calls, previous)
 
-    async def submit(
+    def resolve_previous(
         self,
-        c: Credentials,
-        command: str,
-        clip: bytes,
-        interpret: bool = False,
-        prior: str | None = None,
-        previous: proposals.DraftRef | None = None,
-        diarization_consent: bool = False,
-    ) -> Json:
-        if interpret and not (self.s.openrouter_api_key and self.s.agent_model.strip()):
-            raise Failure(503, "Agent unavailable. Use manual entry.")
-        if self.tasks or self.busy:
-            raise Failure(429, "Speech worker busy")
-        sid, binding, row, reference = await asyncio.to_thread(
-            self.prepare, c, None, command
-        )
-        if not row or reference is None:
-            raise Failure(409, "Missing profile")
+        sid: str,
+        prior: str | None,
+        previous: proposals.DraftRef | None,
+        interpret: bool,
+    ) -> proposals.DraftRef | None:
         if prior:
             previous_job = self.jobs.get((sid, prior), {})
             draft = previous_job.get("draft")
@@ -353,6 +369,71 @@ class Voice:
             previous = proposals.DraftRef(
                 draft["id"], draft["version"], previous_job.get("last")
             )
+        return previous
+
+    def dispatch_free(
+        self,
+        c: Credentials,
+        turn: FreeTurn,
+        calls: list[proposals.Request],
+        previous: proposals.DraftRef | None,
+    ) -> Json:
+        with self.scope(c) as (db, actor):
+            db.add(
+                VoiceCommand(session_id=actor.session.id, command_id=turn.command_id)
+            )
+            return proposals.apply(
+                db, actor, self.s, turn.command_id, turn, calls, previous
+            )
+
+    async def free_command(
+        self,
+        c: Credentials,
+        turn: FreeTurn,
+        text: str,
+        prior: str | None,
+        previous: proposals.DraftRef | None,
+    ) -> Json:
+        if not (self.s.openrouter_api_key and self.s.agent_model.strip()):
+            raise Failure(503, "Agent unavailable. Use manual entry.")
+        previous = self.resolve_previous(turn.session_id, prior, previous, True)
+        calls = await self.agent.interpret(turn.employee_id, text)
+        result = await asyncio.to_thread(self.dispatch_free, c, turn, calls, previous)
+        state: Json = {
+            **result,
+            "command_id": turn.command_id,
+            "verified": False,
+            "speaker_path": "free",
+            "state": "COMPLETED",
+            "authorized": True,
+            "can_speak": replies.configured(self.s),
+            "actions": [call.action for call in calls],
+            "transcript": text,
+        }
+        index = (turn.session_id, turn.command_id)
+        self.jobs[index] = {**state, "_shift": turn.shift_id}
+        asyncio.get_running_loop().call_later(240, self.jobs.pop, index, None)
+        return state
+
+    async def submit(
+        self,
+        c: Credentials,
+        command: str,
+        clip: bytes,
+        interpret: bool = False,
+        prior: str | None = None,
+        previous: proposals.DraftRef | None = None,
+    ) -> Json:
+        if interpret and not (self.s.openrouter_api_key and self.s.agent_model.strip()):
+            raise Failure(503, "Agent unavailable. Use manual entry.")
+        if self.tasks or self.busy:
+            raise Failure(429, "Speech worker busy")
+        sid, binding, row, reference = await asyncio.to_thread(
+            self.prepare, c, None, command
+        )
+        if not row or reference is None:
+            raise Failure(409, "Missing profile")
+        previous = self.resolve_previous(sid, prior, previous, interpret)
         index = (sid, command)
         state: Json = {"state": "VERIFYING", "verified": False, "command_id": command}
         self.jobs[index] = state
@@ -368,7 +449,6 @@ class Voice:
                 sid,
                 interpret,
                 previous,
-                diarization_consent,
             )
         )
         self.tasks.add(task)
@@ -383,21 +463,17 @@ class Voice:
         state: Json,
         binding: speech.Binding,
         row: VoiceProfile,
-        reference: speech.Reference,
+        reference: speech.CloudReference,
         clip: bytes,
         sid: str,
         interpret: bool,
         previous: proposals.DraftRef | None,
-        diarization_consent: bool,
     ) -> None:
         start = perf_counter()
         try:
-            verdict, audio, seconds = await self.infer(
-                lambda encoder: speech.verify_reference(
-                    self.s, encoder, reference, clip
-                )
-            )
-            state.update(speech_seconds=seconds)
+            check = await self.identify(reference, clip)
+            verdict, audio = check.verdict, check.audio
+            state.update(speaker_path="pyannote", **check.feedback())
             if verdict != "VERIFIED":
                 try:
                     await asyncio.to_thread(self.recheck, c, row.id, command, False)
@@ -407,26 +483,6 @@ class Voice:
                 state.update(state=verdict, stopped_at="VERIFYING")
                 return
             await asyncio.to_thread(self.recheck, c, row.id, command, True)
-            state.update(speaker_path="local")
-            if diarization_consent and self.s.pyannote_api_key:
-                state.update(state="DIARIZING")
-                try:
-                    turns = await self.diarizer.turns(audio)
-                except DiarizationUnavailable:
-                    state.update(speaker_path="local_fallback")
-                else:
-                    _, accept = speech.threshold(self.s)
-                    isolated = await self.infer(
-                        lambda encoder: employee_audio(
-                            audio, turns, encoder, reference, accept
-                        )
-                    )
-                    if isolated is None:
-                        state.update(state="REPEAT", stopped_at="DIARIZING")
-                        return
-                    audio = isolated
-                    state.update(speaker_path="pyannote")
-                await asyncio.to_thread(self.recheck, c, row.id, command, True)
             proof = VoiceProof(
                 sid,
                 command,
@@ -438,7 +494,9 @@ class Voice:
                 ),
             )
             state.update(state="TRANSCRIBING", verified=True)
-            text = await self.provider.transcribe(audio)
+            text = await self.provider.transcribe(
+                audio, partial=lambda value: state.update(transcript=value)
+            )
             await asyncio.to_thread(self.recheck, c, row.id)
             state.update(transcript=text)
             if interpret:
@@ -450,7 +508,12 @@ class Voice:
                 result = await asyncio.to_thread(
                     self.dispatch, c, row.id, command, proof, calls, previous
                 )
-                state.update(result, authorized=True)
+                state.update(
+                    result,
+                    authorized=True,
+                    can_speak=replies.configured(self.s),
+                    _profile=row.id,
+                )
             state.update(state="COMPLETED")
         except Failure as exc:
             if exc.status == 403:
@@ -466,6 +529,36 @@ class Voice:
                 ms=round((perf_counter() - start) * 1000),
                 request_id=c.request_id,
             )
+
+    def reply_text(self, c: Credentials, command: str) -> str:
+        with self.scope(c) as (db, a):
+            require(db, a, "Self", Target.employee(a.employee))
+            job = self.jobs.get((a.session.id, command))
+            if not job or not job.get("can_speak"):
+                raise Failure(404, "Reply unavailable")
+            shift = current(db, a)
+            if not shift:
+                raise Failure(403, "Start a shift first")
+            if job.get("speaker_path") == "free":
+                require(db, a, "FreeTranscribe", Target.employee(a.employee))
+                if job.get("_shift") != shift.id:
+                    raise Failure(404, "Reply unavailable")
+            else:
+                row = profile(db, a)
+                if not row or row.id != job.get("_profile"):
+                    raise Failure(404, "Reply unavailable")
+            text = replies.summary(job)
+            if not text:
+                raise Failure(404, "Reply unavailable")
+            return text
+
+    def authorize_dictation(self, c: Credentials) -> FreeTurn:
+        with self.scope(c) as (db, a):
+            require(db, a, "FreeTranscribe", Target.employee(a.employee))
+            shift = current(db, a)
+            if not shift:
+                raise Failure(403, "Start a shift first")
+            return FreeTurn(a.session.id, a.employee.id, shift.id, c.request_id)
 
     def session_id(self, c: Credentials) -> str:
         with self.scope(c) as (db, a):

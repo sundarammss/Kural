@@ -36,3 +36,4 @@ recordings/
 *.npy
 *.npz
 *.log
+/demo-video/

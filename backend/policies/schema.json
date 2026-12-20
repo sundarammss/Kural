@@ -416,6 +416,19 @@
           }
         }
       },
+      "PrepareInventory": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Inventory"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
       "RecordPurchase": {
         "appliesTo": {
           "principalTypes": [
@@ -488,6 +501,45 @@
           ],
           "resourceTypes": [
             "Employee"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "FreeTranscribe": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Employee"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ViewCredit": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Report"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "RecordCredit": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Report"
           ],
           "context": {
             "type": "RequestContext"

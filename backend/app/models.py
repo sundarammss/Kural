@@ -249,11 +249,12 @@ class Pending(Record):
     session_id: Mapped[str] = mapped_column(ForeignKey("employee_sessions.id"))
     version: Mapped[int]
     tender: Mapped[str]
+    customer: Mapped[str | None]
     digest: Mapped[str]
     expires: Mapped[int] = mapped_column(index=True)
     consumed: Mapped[bool] = mapped_column(default=False)
     origin: Mapped[str] = mapped_column(default="REST")
-    __table_args__ = (CheckConstraint("tender IN ('Cash','UPI','Card')"),)
+    __table_args__ = (CheckConstraint("tender IN ('Cash','UPI','Card','Credit')"),)
 
 
 class Payment(Record):
@@ -268,7 +269,7 @@ class Payment(Record):
     amount: Mapped[int]
     __table_args__ = (
         UniqueConstraint("session_id", "key"),
-        CheckConstraint("amount>=0 AND tender IN ('Cash','UPI','Card')"),
+        CheckConstraint("amount>=0 AND tender IN ('Cash','UPI','Card','Credit')"),
     )
 
 
@@ -286,3 +287,38 @@ class VoiceCommand(Record):
     session_id: Mapped[str] = mapped_column(ForeignKey("employee_sessions.id"))
     command_id: Mapped[str]
     __table_args__ = (UniqueConstraint("session_id", "command_id"),)
+
+
+class CreditEntry(BranchRecord):
+    __tablename__ = "credit_entries"
+    customer: Mapped[str]
+    account: Mapped[str]
+    bill_id: Mapped[str | None]
+    session_id: Mapped[str] = mapped_column(ForeignKey("employee_sessions.id"))
+    key: Mapped[str]
+    delta: Mapped[int]
+    occurred: Mapped[int]
+    __table_args__ = (
+        scoped_fk("bill_id", "bills"),
+        UniqueConstraint("bill_id"),
+        UniqueConstraint("session_id", "key"),
+        Index("credit_accounts", "branch_id", "account", "occurred"),
+        CheckConstraint("delta != 0 AND (bill_id IS NULL OR delta > 0)"),
+    )
+
+
+class StockChange(BranchRecord):
+    __tablename__ = "stock_changes"
+    shift_id: Mapped[str] = mapped_column(ForeignKey("shifts.id"))
+    ingredient_id: Mapped[str | None]
+    name: Mapped[str]
+    unit: Mapped[str]
+    opening: Mapped[int]
+    delta: Mapped[int]
+    minimum: Mapped[int]
+    expires: Mapped[int]
+    consumed: Mapped[bool] = mapped_column(default=False)
+    __table_args__ = (
+        scoped_fk("ingredient_id", "ingredients"),
+        CheckConstraint("delta>=0 AND opening>=0 AND minimum>=0"),
+    )

@@ -38,11 +38,16 @@ class Settings(DatabaseSettings):
     agent_timeout_seconds: float = Field(default=15, gt=0, le=90)
     max_tool_calls: int = Field(default=5, ge=1, le=20)
     pyannote_api_key: SecretStr | None = None
+    pyannote_match_threshold: int = Field(default=70, ge=1, le=100)
     pyannote_timeout_seconds: float = Field(default=15, gt=0, le=45)
-    smallest_api_key: SecretStr | None = None
-    smallest_stt_url: str = "wss://api.smallest.ai/waves/v1/stt/live"
-    smallest_model: str = "pulse"
-    smallest_language: str = "en"
+    deepgram_api_key: SecretStr | None = None
+    deepgram_stt_url: str = "wss://api.deepgram.com/v1/listen"
+    deepgram_stt_model: str = "nova-3"
+    deepgram_language: str = "en"
+    deepgram_tts_url: str = "https://api.deepgram.com/v1/speak"
+    deepgram_tts_model: str = "aura-2-thalia-en"
+    tts_enabled: bool = True
+    tts_timeout_seconds: float = Field(default=8, gt=0, le=60)
     stt_timeout_seconds: float = Field(default=12, gt=0, le=60)
     connect_timeout_seconds: float = Field(default=3, gt=0, le=30)
     max_inference_retries: int = Field(default=1, ge=0, le=3)

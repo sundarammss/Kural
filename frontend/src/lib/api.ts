@@ -37,6 +37,7 @@ export type Bill = {
   tax_paise: number;
   total_paise: number;
   tender: string | null;
+  customer?: string | null;
   confirmed_at: string | null;
   status: string;
 };
@@ -121,6 +122,7 @@ export async function api<T>(
     );
   }
   if (response.status === 204) return undefined as T;
+  if (path.endsWith("/reply")) return (await response.blob()) as T;
   if (path.endsWith("/invoice")) return (await response.text()) as T;
   return response.json();
 }

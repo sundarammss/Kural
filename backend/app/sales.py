@@ -11,7 +11,7 @@ from app.authorization import Actor, Target, require
 from app.billing import find, resource, serialize
 from app.core import Failure
 from app.identity import Json, current
-from app.models import Bill
+from app.models import Bill, Line, Payment
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -72,7 +72,36 @@ def summary(db: Session, actor: Actor, day: date | None) -> Json:
             sales
         )
     ).one()
-    return {"date": day.isoformat(), "bill_count": count, "total_paise": total}
+    products = db.execute(
+        select(
+            Line.product_id,
+            Line.name,
+            func.sum(Line.quantity),
+            func.sum(Line.quantity * Line.price),
+        )
+        .join(sales, Line.bill_id == sales.c.id)
+        .group_by(Line.product_id, Line.name)
+        .order_by(func.sum(Line.quantity).desc(), Line.name)
+    )
+    credit_total = (
+        db.scalar(
+            select(func.sum(Payment.amount))
+            .join(sales, Payment.bill_id == sales.c.id)
+            .where(Payment.tender == "Credit")
+        )
+        or 0
+    )
+    return {
+        "date": day.isoformat(),
+        "bill_count": count,
+        "total_paise": total,
+        "average_paise": (total + count // 2) // count if count else 0,
+        "credit_paise": credit_total,
+        "products": [
+            {"id": pid, "name": name, "units": units, "gross_paise": gross}
+            for pid, name, units, gross in products
+        ],
+    }
 
 
 def get(db: Session, actor: Actor, key: str, *, invoice: bool = False) -> Json:
@@ -105,4 +134,4 @@ def receipt(db: Session, actor: Actor, key: str) -> str:
     <style>body{{font:14px system-ui;max-width:360px;margin:1rem auto}}table{{width:100%;text-align:right}}td:first-child{{text-align:left}}td{{padding:5px 0}}@media print{{button{{display:none}}}}</style>
     <h2>{escape(b["shop_name"])}</h2>Invoice {b["id"]}<p>{datetime.fromisoformat(b["confirmed_at"]).astimezone(IST):%d %b %Y %H:%M IST}</p>
     <table>{rows}</table><hr>Subtotal {money(b["subtotal_paise"])}<br>Discount −{money(b["discount_paise"])}<br>Tax {money(b["tax_paise"])}
-    <h3>Total {money(b["total_paise"])}</h3>Recorded tender · {b["tender"]}<p><button onclick="window.print()">Print receipt</button></p></html>"""
+    <h3>Total {money(b["total_paise"])}</h3>{("On credit · " + escape(b["customer"])) if b["customer"] else ("Recorded tender · " + b["tender"])}<p><button onclick="window.print()">Print receipt</button></p></html>"""

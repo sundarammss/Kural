@@ -41,10 +41,4 @@ Use the matching profile for dev. Plain down preserves named volumes. Avoid down
 
 Manual billing requires no API key. The API loads optional backend/.env for dev and backend/.env.demo for demo. The latter deliberately does not inherit developer credentials. Set a private demo password before using paid provider keys. Configure a stable JWT_SECRET to retain valid sessions across restarts, otherwise startup creates a fresh in-memory signing secret. Compose always selects the profile database and model paths. The demo uses zero tax.
 
-Follow [voice setup](AI_PIPELINE.md#m5-setup) for encryption, calibrated thresholds, Smallest AI and OpenRouter settings. To prime the pinned ECAPA weights once in the demo model volume without sending audio, run:
-
-~~~sh
-docker compose --profile demo exec demo-api uv run --no-sync python -c 'from app.core import Settings; from app.audio import Speaker; from pathlib import Path; s=Settings(); Speaker(s.speaker_model_id, Path(s.model_dir)/"ecapa", s.cpu_threads, s.speaker_model_revision, online=True)'
-~~~
-
-Use dev and dev-api for development. Recreate the service after env file changes. Local inference uses the persistent cache. Cloud commands still require internet and a consenting speaker. Voice profiles and recordings are never seeded.
+Follow [voice setup](AI_PIPELINE.md#m5-setup) and recreate the service after environment changes. Voice identification requires PYANNOTE_API_KEY and a new enrollment. ECAPA downloads are unnecessary.

@@ -21,6 +21,7 @@ from websockets.http11 import Response
 from app import speech
 from app.api import create_app
 from app.core import Failure, Settings
+from app.diarization import Identification
 
 ROOT = "/api/v1"
 PROFILE = ROOT + "/me/voice-profile"
@@ -35,11 +36,12 @@ def config():
         voice_encryption_key=base64.b64encode(os.urandom(32)).decode(),
         voice_accept_threshold=0.7,
         voice_reject_threshold=0.2,
+        pyannote_api_key="test",
         openrouter_api_key="dummy",
-        smallest_api_key="pulse-test",
-        smallest_stt_url="wss://example.invalid/live",
-        smallest_model="pulse",
-        smallest_language="en",
+        deepgram_api_key="deepgram-test",
+        deepgram_stt_url="wss://example.invalid/live",
+        deepgram_stt_model="nova-3",
+        deepgram_language="en",
         max_inference_retries=0,
     )
 
@@ -65,18 +67,36 @@ class Encoder:
         return np.array([0, 1] if len(x) == 18000 else [1, 0], dtype=np.float32)
 
 
+def mock_pyannote():
+    provider = AsyncMock()
+    provider.voiceprint.return_value = "test-print"
+
+    def identify(audio, voiceprint):
+        assert voiceprint == "test-print"
+        return (
+            Identification("REJECTED", audio[:0], 1.1, "below_threshold")
+            if len(audio) == 18000
+            else Identification("VERIFIED", audio, len(audio) / 16000)
+        )
+
+    provider.identify.side_effect = identify
+    return provider
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'voice.db'}")
     command.upgrade(Config("alembic.ini"), "head")
     app = create_app(config())
     app.state.voice.encoder = Encoder()
+    app.state.voice.diarizer = mock_pyannote()
     with TestClient(app) as c:
         employee = c.post(
             ROOT + "/shops", json={**LOGIN, "shop_name": "Tea Stall"}
         ).json()["id"]
         token = c.post(ROOT + "/auth/login", json=LOGIN).json()["access_token"]
         c.headers.update({"Authorization": "Bearer " + token})
+        c.headers["X-Pyannote-Consent"] = "yes"
         yield c, employee
     app.state.engine.dispose()
 
@@ -166,7 +186,7 @@ async def test_provider_failure(status, monkeypatch):
 
     monkeypatch.setattr(speech, "connect", fail)
     with pytest.raises(Failure) as exc:
-        await speech.SmallestAI(config()).transcribe(np.zeros(16000))
+        await speech.DeepgramSTT(config()).transcribe(np.zeros(16000))
     assert exc.value.status == status
 
 
@@ -209,7 +229,7 @@ def test_cpu():
 
 
 @pytest.mark.asyncio
-async def test_pulse_wire(monkeypatch):
+async def test_deepgram_wire(monkeypatch):
     """Real websockets client and local server. No external service or real key."""
     import json
     from urllib.parse import parse_qs, urlsplit
@@ -221,17 +241,23 @@ async def test_pulse_wire(monkeypatch):
     attempts = []
 
     async def handler(ws):
-        assert ws.request.headers["Authorization"] == "Bearer pulse-test"
+        assert ws.request.headers["Authorization"] == "Token deepgram-test"
         async for piece in ws:
             if isinstance(piece, str):
-                assert json.loads(piece) == {"type": "close_stream"}
+                assert json.loads(piece) == {"type": "CloseStream"}
                 break
             frames.append(piece)
-        await ws.send(json.dumps({"transcript": "partial", "is_final": False}))
-        await ws.send(json.dumps({"transcript": "rendu tea", "is_final": True}))
-        await ws.send(
-            json.dumps({"transcript": "ஒரு காபி", "is_final": True, "is_last": True})
-        )
+        for text, final in [("partial", False), ("rendu tea", True), ("ஒரு காபி", True)]:
+            await ws.send(
+                json.dumps(
+                    {
+                        "type": "Results",
+                        "channel": {"alternatives": [{"transcript": text}]},
+                        "is_final": final,
+                    }
+                )
+            )
+        await ws.send(json.dumps({"type": "Metadata"}))
 
     async with serve(handler, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
@@ -247,16 +273,19 @@ async def test_pulse_wire(monkeypatch):
         s.max_inference_retries = 1
         s.openrouter_api_key = None
         audio = np.tile(np.array([0, 0.5, -1, 1], dtype=np.float32), 4000)
-        text = await speech.SmallestAI(s).transcribe(audio)
+        updates = []
+        text = await speech.DeepgramSTT(s).transcribe(audio, partial=updates.append)
+        assert updates == ["partial", "rendu tea", "rendu tea ஒரு காபி"]
         assert text == "rendu tea ஒரு காபி"
         assert len(attempts) == 2
         assert parse_qs(urlsplit(attempts[-1]).query) == {
-            "model": ["pulse"],
+            "model": ["nova-3"],
             "language": ["en"],
             "encoding": ["linear16"],
             "sample_rate": ["16000"],
-            "format": ["true"],
-            "word_timestamps": ["true"],
+            "smart_format": ["true"],
+            "channels": ["1"],
+            "interim_results": ["true"],
         }
         assert max(map(len, frames)) == 4096
         assert (
@@ -269,13 +298,13 @@ async def test_pulse_wire(monkeypatch):
 @pytest.mark.parametrize(
     "message",
     [
-        '{"is_final":true,"transcript":"partial"}',
-        '{"is_last":true}',
+        '{"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"partial"}]}}',
+        '{"type":"Metadata"}',
         '{"error":"invalid"}',
         "bad",
     ],
 )
-async def test_pulse_incomplete(monkeypatch, message):
+async def test_deepgram_incomplete(monkeypatch, message):
     ws = AsyncMock()
     ws.__aiter__.return_value = [message]
     dial = AsyncMock(return_value=ws)
@@ -283,7 +312,7 @@ async def test_pulse_incomplete(monkeypatch, message):
     s = config()
     s.max_inference_retries = 2
     with pytest.raises(Failure) as exc:
-        await speech.SmallestAI(s).transcribe(np.ones(16000))
+        await speech.DeepgramSTT(s).transcribe(np.ones(16000))
     assert exc.value.status == 502
     dial.assert_awaited_once()
     ws.close.assert_awaited_once()
@@ -294,9 +323,9 @@ async def test_no_key_fallback(monkeypatch):
     dial = AsyncMock()
     monkeypatch.setattr(speech, "connect", dial)
     s = config()
-    s.smallest_api_key = None
+    s.deepgram_api_key = None
     with pytest.raises(Failure) as exc:
-        await speech.SmallestAI(s).transcribe(np.ones(16000))
+        await speech.DeepgramSTT(s).transcribe(np.ones(16000))
     assert exc.value.status == 503
     dial.assert_not_awaited()
 
@@ -366,14 +395,14 @@ def test_aggregate_normalizes_each_embedding_and_result():
 def test_owner_login_warms_only_own_reference(client, monkeypatch):
     c, employee = client
     enroll(c, employee)
-    open_reference = speech.open_reference
+    open_reference = speech.open_cloud
     opened = []
 
     def counted(settings, binding, ciphertext):
         opened.append(binding.employee)
         return open_reference(settings, binding, ciphertext)
 
-    monkeypatch.setattr(speech, "open_reference", counted)
+    monkeypatch.setattr(speech, "open_cloud", counted)
     login = c.post(ROOT + "/auth/login", json=LOGIN)
     c.headers["Authorization"] = "Bearer " + login.json()["access_token"]
     assert opened == [employee]
@@ -422,93 +451,167 @@ async def test_pyannote_upload_and_poll():
             return httpx.Response(
                 200, json={"url": "https://storage.example/object?signature=x"}
             )
-        if req.url.path == "/v1/diarize":
-            assert json.loads(req.content)["url"].startswith("media://kural-")
+        if req.url.path in {"/v1/voiceprint", "/v1/identify"}:
+            payload = json.loads(req.content)
+            assert payload["url"].startswith("media://kural-")
+            if req.url.path == "/v1/identify":
+                assert payload["voiceprints"] == [
+                    {"label": "employee", "voiceprint": "test-print"}
+                ]
+                assert payload["matching"] == {"exclusive": True, "threshold": 70}
             return httpx.Response(200, json={"jobId": "test-job"})
         if stages.count(("GET", "/v1/jobs/test-job")) == 1:
             return httpx.Response(200, json={"status": "running"})
-        return httpx.Response(
-            200,
-            json={
-                "status": "succeeded",
-                "output": {"diarization": [{"speaker": "A", "start": 0.0, "end": 1.0}]},
-            },
-        )
+        output = {"voiceprint": "test-print"}
+        if ("POST", "/v1/identify") in stages:
+            output = identification()
+        return httpx.Response(200, json={"status": "succeeded", "output": output})
 
-    assert (
-        await Pyannote(s, httpx.MockTransport(respond)).turns(
-            np.zeros(16000, dtype=np.float32)
-        )
-    )[0].speaker == "A"
-    assert stages == [
-        ("POST", "/v1/media/input"),
-        ("PUT", "/object"),
-        ("POST", "/v1/diarize"),
-        ("GET", "/v1/jobs/test-job"),
-        ("GET", "/v1/jobs/test-job"),
-    ]
+    provider = Pyannote(s, httpx.MockTransport(respond))
+    audio = np.arange(40000, dtype=np.float32) / 40000
+    voiceprint = await provider.voiceprint(audio)
+    result = await provider.identify(audio, voiceprint)
+    assert result.verdict == "VERIFIED"
+    assert result.detected_seconds == 2.5
+    np.testing.assert_array_equal(result.audio, audio[:17600])
 
 
-@pytest.mark.parametrize(
-    ("outcome", "length", "expected", "path"),
-    [
-        ("matched", 37200, "COMPLETED", "pyannote"),
-        ("ambiguous", 37200, "REPEAT", "local"),
-        ("uncertain", 37200, "REPEAT", None),
-        ("unavailable", 37200, "COMPLETED", "local_fallback"),
-        ("matched", 18000, "REJECTED", None),
-        ("no consent", 37200, "COMPLETED", "local"),
-    ],
-)
-def test_diarization_gate(client, outcome, length, expected, path):
-    from pydantic import SecretStr
+def identification():
+    return {
+        "diarization": [
+            {"speaker": "A", "start": 0.0, "end": 1.2},
+            {"speaker": "B", "start": 1.1, "end": 2.5},
+        ],
+        "voiceprints": [
+            {"speaker": "A", "match": "employee", "confidence": {"employee": 95}},
+            {"speaker": "B", "match": None, "confidence": {"employee": 16}},
+        ],
+    }
 
-    from app.diarization import DiarizationUnavailable, Turn
+
+def test_ambiguous_or_weak_identification():
+    from app.diarization import select_employee
+
+    data = identification()
+    audio = np.zeros(40000)
+    data["voiceprints"][0]["confidence"]["employee"] = 60
+    result = select_employee(data, audio, 70)
+    assert result.verdict == "REJECTED" and result.audio.size == 0
+    assert result.feedback() == {
+        "detected_seconds": 2.5,
+        "speech_seconds": 0.0,
+        "verification_reason": "below_threshold",
+    }
+    empty = select_employee({"voiceprints": [], "diarization": []}, audio, 70)
+    assert empty.verdict == "REPEAT" and empty.reason == "no_speech"
+    data["voiceprints"][0]["confidence"]["employee"] = 90
+    data["voiceprints"][1]["confidence"]["employee"] = 89
+    assert select_employee(data, audio, 70)[0] == "REPEAT"
+
+
+def test_cloud_consent_and_outage(client):
+    c, employee = client
+    enroll(c, employee)
+    voice = c.app.state.voice
+    voice.encoder = None
+    voice.provider = AsyncMock()
+    c.post(ROOT + "/shifts")
+    del c.headers["X-Pyannote-Consent"]
+    headers = {"X-Command-ID": str(uuid4()), "X-Transcription-Consent": "yes"}
+    assert c.post(COMMAND, files=files(wav(17000)), headers=headers).status_code == 422
+    assert c.post(TEST, files=files(wav(17000))).status_code == 422
+    voice.diarizer.identify.assert_not_awaited()
+    voice.diarizer.identify.side_effect = Failure(503, "pyannoteAI unavailable")
+    headers["X-Pyannote-Consent"] = "yes"
+    assert c.post(COMMAND, files=files(wav(17000)), headers=headers).status_code == 202
+    for _ in range(100):
+        result = c.get(COMMAND + "/" + headers["X-Command-ID"]).json()
+        if result["state"] == "ERROR":
+            break
+        time.sleep(0.03)
+    assert result["code"] == 503
+    voice.provider.transcribe.assert_not_awaited()
+    assert voice.encoder is None
+
+
+def test_old_profile_never_uploaded(client):
+    from sqlalchemy import update
+
+    from app.core import transaction
+    from app.models import VoiceProfile
 
     c, employee = client
     enroll(c, employee)
     v = c.app.state.voice
-    v.s.pyannote_api_key = SecretStr("test")
-    v.provider = AsyncMock()
-    v.provider.transcribe.return_value = "two teas"
-    v.diarizer = AsyncMock()
-    v.diarizer.turns.return_value = [
-        Turn(speaker="owner_turn", start=0.0, end=1.2),
-        Turn(
-            speaker="other_turn",
-            start=1.1,
-            end=2.325 if outcome != "ambiguous" else 2.3,
-        ),
-    ]
-    if outcome == "unavailable":
-        v.diarizer.turns.side_effect = DiarizationUnavailable()
-    if outcome == "uncertain":
-        v.encoder.embed_voiced = lambda _: np.array([0.5, np.sqrt(0.75)])
-    assert c.post(ROOT + "/shifts").status_code == 201
-    uid = str(uuid4())
-    headers = {"X-Command-ID": uid, "X-Transcription-Consent": "yes"}
-    if outcome != "no consent":
-        headers["X-Diarization-Consent"] = "yes"
-    assert c.post(COMMAND, files=files(wav(length)), headers=headers).status_code == 202
-    for _ in range(100):
-        result = c.get(COMMAND + "/" + uid).json()
-        if result["state"] in {"COMPLETED", "REPEAT", "REJECTED", "ERROR"}:
-            break
-        time.sleep(0.03)
-    assert result["state"] == expected, result
-    assert result.get("speaker_path") == path
-    assert result["speech_seconds"] == round(length / 16000, 1)
-    if expected == "REPEAT":
-        assert result["stopped_at"] == (
-            "DIARIZING" if outcome == "ambiguous" else "VERIFYING"
-        )
-    assert v.diarizer.turns.await_count == (
-        0 if length == 18000 or outcome in {"no consent", "uncertain"} else 1
-    )
-    if expected == "COMPLETED":
-        v.provider.transcribe.assert_awaited_once()
-        assert len(v.provider.transcribe.await_args.args[0]) == (
-            17600 if outcome == "matched" else length
-        )
-    else:
-        v.provider.transcribe.assert_not_awaited()
+    with transaction(v.engine) as db:
+        db.execute(update(VoiceProfile).values(model="old-local"))
+    assert c.get(PROFILE).json()["needs_replacement"]
+    assert c.post(TEST, files=files(wav(17000))).status_code == 409
+    v.diarizer.identify.assert_not_awaited()
+
+
+def test_free_dictation(client, monkeypatch):
+    import asyncio
+    import json
+
+    c, _ = client
+    url = ROOT + "/voice/dictation"
+    login = {"token": c.headers["Authorization"].split()[1], "consent": True}
+    for payload in [login, {**login, "token": "bad"}, {**login, "consent": False}]:
+        with c.websocket_connect(url) as ws:
+            ws.send_json(payload)
+            assert "error" in ws.receive_json()
+    c.post(ROOT + "/shifts")
+
+    class Stream:
+        def __init__(self):
+            self.queue = asyncio.Queue()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def send(self, chunk):
+            final = isinstance(chunk, str)
+            if final:
+                assert json.loads(chunk) == {"type": "CloseStream"}
+            else:
+                assert chunk == bytes(2560)
+            await self.queue.put(
+                json.dumps(
+                    {
+                        "type": "Results",
+                        "is_final": final,
+                        "channel": {
+                            "alternatives": [
+                                {"transcript": "two teas" if final else "two"}
+                            ]
+                        },
+                    }
+                )
+            )
+            if final:
+                await self.queue.put('{"type":"Metadata"}')
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await self.queue.get()
+
+    monkeypatch.setattr(speech, "connect", lambda *args, **kwargs: Stream())
+    with c.websocket_connect(url) as ws:
+        ws.send_json(login)
+        ws.send_bytes(bytes(2560))
+        assert ws.receive_json() == {"partial": "two"}
+        ws.send_text("stop")
+        assert ws.receive_json() == {"partial": "two teas"}
+        assert ws.receive_json() == {"transcript": "two teas"}
+    with c.websocket_connect(url) as ws:
+        ws.send_json(login)
+        ws.send_bytes(b"x")
+        assert "error" in ws.receive_json()
+    c.app.state.voice.diarizer.identify.assert_not_called()
+    assert not c.app.state.voice.jobs

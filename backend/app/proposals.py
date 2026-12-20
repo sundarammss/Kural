@@ -8,8 +8,8 @@ from pydantic import Field, model_validator
 from rapidfuzz.fuzz import ratio
 from sqlalchemy.orm import Session
 
-from app import billing, catalog, sales
-from app.authorization import Actor, Target, VoiceProof, require
+from app import billing, catalog, credit, sales
+from app.authorization import Actor, FreeTurn, Target, VoiceProof, require
 from app.contracts import Input
 from app.core import Failure, Settings
 from app.identity import Json, current
@@ -21,17 +21,45 @@ class Request(Input):
         "set_quantity",
         "remove_item",
         "check_stock",
+        "low_stock",
+        "add_stock",
+        "create_inventory",
         "get_sales",
         "export_report",
         "get_price",
         "current_bill",
+        "credit_bill",
+        "get_due",
+        "get_item_sales",
+        "charge_credit",
     ]
     product: str = Field(default="", max_length=100)
+    customer: str = Field(default="", max_length=80)
+    rupees: int = Field(default=0, gt=0, le=1_000_000)
     quantity: int = Field(default=1, gt=0, le=999)
+    amount: str = Field(default="0", max_length=14)
+    minimum: str = Field(default="0", max_length=14)
+    unit: catalog.Unit = "piece"
 
     @model_validator(mode="after")
     def shape(self) -> "Request":
         allowed = {"action"}
+        if self.action in {"add_stock", "create_inventory"}:
+            allowed.update({"amount", "unit", "product"})
+            if not self.product.strip() or "unit" not in self.model_fields_set:
+                raise ValueError("Specify the inventory item and unit")
+            if self.action == "create_inventory":
+                allowed.add("minimum")
+            elif "amount" not in self.model_fields_set:
+                raise ValueError("Specify a stock quantity")
+        if self.action in {"credit_bill", "get_due", "charge_credit"}:
+            allowed.add("customer")
+            if not self.customer.strip():
+                raise ValueError("Specify the customer")
+        if self.action == "charge_credit":
+            allowed.add("rupees")
+            if not self.rupees:
+                raise ValueError("Missing amount")
         if self.action in {"add_item", "set_quantity"}:
             allowed.add("quantity")
             if "quantity" not in self.model_fields_set:
@@ -39,6 +67,7 @@ class Request(Input):
         if self.action in {
             "add_item",
             "get_price",
+            "get_item_sales",
             "check_stock",
             "set_quantity",
             "remove_item",
@@ -59,16 +88,40 @@ class DraftRef:
 
 
 def clean(name: str) -> str:
-    return " ".join(normalize("NFC", name).casefold().split())
+    return " ".join(normalize("NFC", name).casefold().split()).strip(".,!?")
+
+
+# Whole spoken names only. Always resolve against the authorized shop catalog.
+PRONUNCIATIONS = (
+    {
+        "bajji",
+        "baji",
+        "budji",
+        "bujji",
+        "bhajji",
+        "bhaji",
+        "bajji's",
+        "bajjis",
+        "budjis",
+        "பஜ்ஜி",
+    },
+    {"vadai", "vada", "vadais", "vadas", "wadai", "wada", "vaday", "வடை"},
+    {"coffee", "coffees", "cofee", "koffee", "kaapi", "kapi", "காபி"},
+    {"samosa", "samosas", "samosah", "samosaa", "சமோசா"},
+    {"tea", "teas", "tee", "டீ"},
+)
 
 
 def match(name: str, rows: list[Json]) -> Json:
     key = clean(name)
+    variants = next((group for group in PRONUNCIATIONS if key in group), set())
     matches = []
     for row in rows:
-        score = max(
-            ratio(key, clean(alias)) for alias in [row["name"], *row.get("aliases", [])]
-        )
+        names = {clean(alias) for alias in [row["name"], *row.get("aliases", [])]}
+        score = max(ratio(key, alias) for alias in names)
+        if score < 100 and variants.intersection(names):
+            # Leave exact names first and keep close alternatives ambiguous.
+            score = max(score, 95.0)
         matches.append((score, row))
     matches.sort(key=lambda item: item[0], reverse=True)
     if not matches or matches[0][0] < 75:
@@ -91,7 +144,7 @@ def apply(
     actor: Actor,
     settings: Settings,
     command: str,
-    proof: VoiceProof,
+    proof: VoiceProof | FreeTurn,
     calls: list[Request],
     previous: DraftRef | None,
 ) -> Json:
@@ -99,7 +152,12 @@ def apply(
         raise Failure(422, "Repeat a shorter command.")
     db.info["voice_context"] = (command, proof)
     e = actor.employee
-    require(db, actor, "Transcribe", Target.employee(e))
+    require(
+        db,
+        actor,
+        "FreeTranscribe" if isinstance(proof, FreeTurn) else "Transcribe",
+        Target.employee(e),
+    )
     if not current(db, actor):
         raise Failure(403, "Start a shift first")
     if any(c.action == "export_report" for c in calls):
@@ -110,15 +168,94 @@ def apply(
             Target("Report", e.shop_id, e.shop_id, e.branch_id),
         )
         raise Failure(403, "Export requires manual approval")
+    credit_calls = [c for c in calls if c.action == "credit_bill"]
+    extra: Json = {}
+    if credit_calls:
+        if len(credit_calls) != 1 or any(
+            c.action not in {"add_item", "credit_bill", "current_bill"} for c in calls
+        ):
+            raise Failure(422, "Specify one customer and one bill.")
+        extra["credit"] = credit.due(db, actor, credit_calls[0].customer)
+        calls = [c for c in calls if c.action == "add_item"] or [
+            Request(action="current_bill")
+        ]
     first = calls[0]
     if len(calls) > 1 and any(
         c.action not in {"add_item", "set_quantity", "remove_item"} for c in calls
     ):
         raise Failure(422, "Ask for one operation at a time.")
+    if first.action in {"get_due", "charge_credit"}:
+        account = credit.due(db, actor, first.customer)
+        if first.action == "charge_credit":
+            if previous:
+                raise Failure(
+                    422, "Use credit bill for the open order or finish it first."
+                )
+            return {"charge": {**account, "amount_paise": first.rupees * 100}}
+        return {"due": account}
+    if first.action == "get_item_sales":
+        product = match(first.product, catalog.products(db, actor))
+        report = sales.summary(db, actor, None)
+        rows = [r for r in report["products"] if r["id"] == product["id"]]
+        return {
+            "performance": {
+                "name": product["name"],
+                "units": sum(r["units"] for r in rows),
+                "gross_paise": sum(r["gross_paise"] for r in rows),
+            }
+        }
     if first.action == "get_sales":
         return {"sales": sales.summary(db, actor, None)}
-    if first.action == "check_stock":
-        return {"stock": match(first.product, catalog.inventory(db, actor))}
+    if first.action in {"add_stock", "create_inventory"}:
+        item = None
+        if first.action == "add_stock":
+            item = match(first.product, catalog.inventory(db, actor))
+        return {
+            "stock_change": catalog.prepare_stock(
+                db,
+                actor,
+                item,
+                first.product.strip(),
+                first.unit,
+                first.amount,
+                first.minimum,
+                settings.pending_action_ttl_seconds,
+            )
+        }
+    if first.action in {"low_stock", "check_stock"}:
+        rows = catalog.inventory(db, actor)
+        by_id = {row["id"]: row for row in rows}
+        servings = []
+        for product in catalog.products(db, actor):
+            recipe = product["recipe"]
+            if not product["available"] or not recipe:
+                continue
+            capacity = min(
+                by_id[part["ingredient_id"]]["balance"] // part["quantity"]
+                for part in recipe
+            )
+            limited = any(by_id[part["ingredient_id"]]["low"] for part in recipe)
+            servings.append(
+                {
+                    "name": product["name"],
+                    "aliases": product["aliases"],
+                    "balance": capacity,
+                    "unit": "servings",
+                    "low": limited or not capacity,
+                }
+            )
+        if first.action == "low_stock":
+            return {
+                "low_stock": [row for row in rows if row["low"]],
+                "limited_products": [p for p in servings if p["low"]],
+            }
+        names = {clean(row["name"]) for row in rows}
+        return {
+            "stock": match(
+                first.product,
+                rows + [p for p in servings if clean(p["name"]) not in names],
+            )
+        }
     menu = catalog.products(db, actor)
     if first.action == "get_price":
         p = match(first.product, menu)
@@ -134,7 +271,7 @@ def apply(
         quantities = {r.product_id: r.quantity for r in billing.lines(db, bill)}
         last = previous.last
         if first.action == "current_bill":
-            return {"draft": billing.serialize(db, bill), "last": last}
+            return {"draft": billing.serialize(db, bill), "last": last, **extra}
     elif first.action == "current_bill":
         raise Failure(409, "No current voice draft")
     for call in calls:
@@ -165,4 +302,4 @@ def apply(
         else billing.Draft(items=items)
     )
     draft = billing.save(db, actor, data, settings, previous.id if previous else None)
-    return {"draft": draft, "last": last}
+    return {"draft": draft, "last": last, **extra}

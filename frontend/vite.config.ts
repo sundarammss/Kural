@@ -6,7 +6,12 @@ export default defineConfig({
   plugins: [react(), tailwind()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   server: {
-    proxy: { "/api": process.env.KURAL_API || "http://127.0.0.1:8000" },
+    proxy: {
+      "/api": {
+        target: process.env.KURAL_API || "http://127.0.0.1:8000",
+        ws: true,
+      },
+    },
   },
   test: { environment: "jsdom", include: ["src/**/*.test.tsx"] },
 });

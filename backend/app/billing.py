@@ -10,12 +10,14 @@ from pydantic import Field
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
+from app import credit
 from app.authorization import Actor, Target, require
 from app.contracts import Input
 from app.core import Failure, Settings
 from app.identity import Json, current, iso
 from app.models import (
     Bill,
+    CreditEntry,
     Ingredient,
     Line,
     Movement,
@@ -44,7 +46,8 @@ class Edit(Draft):
 
 class Preview(Input):
     version: int = Field(ge=1)
-    tender: Literal["Cash", "UPI", "Card"]
+    tender: Literal["Cash", "UPI", "Card", "Credit"]
+    customer: str | None = Field(default=None, max_length=80)
 
 
 class Confirm(Input):
@@ -110,6 +113,11 @@ def serialize(db: Session, b: Bill) -> Json:
         "created_at": iso(b.created),
         "confirmed_at": iso(b.confirmed) if b.confirmed else None,
         "tender": payment.tender if payment else None,
+        "customer": db.scalar(
+            select(CreditEntry.customer).where(CreditEntry.bill_id == b.id)
+        )
+        if payment and payment.tender == "Credit"
+        else None,
         "items": [
             {
                 "product_id": r.product_id,
@@ -210,7 +218,7 @@ def abandon(db: Session, actor: Actor, key: str, version: int) -> None:
 
 
 def quote(
-    db: Session, b: Bill, tender: str, settings: Settings
+    db: Session, b: Bill, tender: str, settings: Settings, customer: str | None = None
 ) -> tuple[str, Counter[str]]:
     requirements: Counter[str] = Counter()
     details = []
@@ -252,6 +260,8 @@ def quote(
         tender,
         details,
     ]
+    if customer:
+        payload.append(customer)
     return sha256(json.dumps(payload).encode()).hexdigest(), requirements
 
 
@@ -261,13 +271,20 @@ def preview(
     b = find(db, actor, key)
     check_version(b, data.version)
     require(db, actor, "ModifyDraft", resource(b))
-    digest, _ = quote(db, b, data.tender, settings)
+    customer = None
+    if data.tender == "Credit":
+        credit.authorize(db, actor)
+        customer = credit.name(data.customer or "")
+    elif data.customer is not None:
+        raise Failure(422, "Customer only applies to credit")
+    digest, _ = quote(db, b, data.tender, settings, customer)
     action = Pending(
         id=uid(),
         bill_id=b.id,
         session_id=actor.session.id,
         version=b.version,
         tender=data.tender,
+        customer=customer,
         digest=digest,
         expires=min(
             actor.session.expires, int(time()) + settings.pending_action_ttl_seconds
@@ -279,6 +296,7 @@ def preview(
         "action_id": action.id,
         "expires_at": iso(action.expires),
         "tender": data.tender,
+        "customer": customer,
     }
 
 
@@ -342,7 +360,7 @@ def confirm(
         raise Failure(410, "Preview expired")
     check_version(b, action.version)
     require(db, actor, "ConfirmBill", resource(b), confirmed=data.confirm)
-    digest, needs = quote(db, b, action.tender, settings)
+    digest, needs = quote(db, b, action.tender, settings, action.customer)
     if digest != action.digest:
         raise Failure(409, "Review changed order")
     changed = db.scalar(
@@ -353,6 +371,8 @@ def confirm(
     )
     if not changed:
         raise Failure(409, "Draft changed")
+    if action.tender == "Credit":
+        credit.record(db, actor, action.customer or "", b.total, key, b.id)
     deduct(db, b, needs, now)
     action.consumed = True
     db.add(

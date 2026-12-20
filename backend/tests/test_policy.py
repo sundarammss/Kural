@@ -29,6 +29,7 @@ COMMON = {
     "ManageVoice",
     "StepUp",
     "Transcribe",
+    "FreeTranscribe",
     "ViewProducts",
     "ViewStock",
     "CreateDraft",
@@ -38,7 +39,10 @@ COMMON = {
     "ShiftSales",
 }
 MANAGEMENT = {
+    "ViewCredit",
+    "RecordCredit",
     "ManageInventory",
+    "PrepareInventory",
     "RecordPurchase",
     "BranchSales",
     "CancelBill",

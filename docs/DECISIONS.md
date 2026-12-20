@@ -87,3 +87,23 @@ The previously blank local AGENT_MODEL is set to scaledown/toolcall:free after a
 ## Docker Compose profiles
 
 Use local builds with digest-pinned upstream images and frozen package locks. Keep API and frontend behind loopback ports. The demo uses a static Vite build and Nginx, separate optional credentials and its own persistent database. Seed only the empty demo shop through normal checkout in one transaction. Do not refresh sales on every restart or overwrite existing accounts.
+
+## pyannoteAI voiceprints
+
+Cloud identification supersedes local speaker checks. Explicit consent covers new enrollment samples, the resulting voiceprint and commands sent to pyannoteAI. Previous ECAPA embeddings never leave Kural. No fallback runs if identification fails. Only uniquely matched speech is eligible for Cedar-authorized transcription.
+
+## Branch credit
+
+Use normalized, case-insensitive customer labels within a branch. Never fuzzy-match customer identities. Use distinct labels for namesakes. Only owners and managers with active shifts can access branch credit. Standalone ledger adjustments and repayments never change sales or stock. Credit tender is included in sales and reported separately from paid sales. Checkout binds the customer to its preview and commits the ledger, payment record, audit and stock together. The voice model proposes financial changes for manual review. Voice capture starts automatically from Speak, with client-side pause detection and an explicit stop option. Keep speaker identification ahead of transcription.
+
+## Deepgram voice replies
+
+Use Deepgram for recognition and optional readback with one backend credential. Keep pyannoteAI identification and OpenRouter tool proposals. Isolate synthesis in a consent-gated request after successful dispatch so a failed readback never retries the order.
+
+## Free mode
+
+Free mode is off by default. Anyone within microphone range can request actions with the signed-in employee’s permissions while recording. Obtain consent before using it. The /api/v1/voice/dictation WebSocket accepts token and consent, optional interpret=true, previous command UUID and draft_id/version, then 16 kHz mono PCM and stop. Without interpret it returns captions only. The counter enables interpretation. Only the final Deepgram transcript goes to the agent. The server binds its turn to the employee, session and active shift. Cedar evaluates each tool with channel FREE and verified=false. Results include a job or an error. Draft edits, credit proposals, price, stock, sales and due queries share the verified workflow. Payments, credit entries and stock deductions still require a separate manual confirmation. No voiceprint is involved.
+
+## Voice inventory and consecutive commands
+
+PrepareInventory permits owners and managers to propose changes in an active shift. ManageInventory is rechecked on manual confirmation. The stock_changes table binds a base-unit snapshot to the shift and branch. The SQLite writer transaction checks stale values and persists the movement and consumed flag together. Low inventory means balance at or below minimum. Product availability is the number of servings possible from the current recipe, evaluated separately for each product. Any low ingredient or zero capacity flags an affected product.

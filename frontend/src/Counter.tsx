@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  BookOpen,
   Mic,
   Banknote,
   CreditCard,
@@ -27,7 +28,8 @@ import {
   type Product,
 } from "./lib/api";
 import { Modal, Problem, Invoice } from "./shared";
-import { VoiceOrder } from "./Voice";
+import { VoiceOrder, SpokenReply } from "./Voice";
+import { Dictation } from "./Dictation";
 import { Food } from "./Food";
 
 const methods = [
@@ -36,7 +38,7 @@ const methods = [
   ["Card", CreditCard],
 ] as const;
 type Item = { product_id: string; quantity: number };
-type Review = { preview: Preview; key: string };
+type Review = { preview: Preview; key: string; transcript?: string };
 
 function Totals({ bill }: { bill: Bill | null }) {
   return (
@@ -56,13 +58,33 @@ function Totals({ bill }: { bill: Bill | null }) {
     </div>
   );
 }
-export function Counter({ active }: { active: boolean }) {
+export function Counter({
+  active,
+  canCredit = false,
+}: {
+  active: boolean;
+  canCredit?: boolean;
+}) {
+  const [customer, setCustomer] = useState("");
   const cache = useQueryClient();
   const products = useData<Product[]>("/products");
   const [category, setCategory] = useState("All");
   const [search, setSearch] = useState("");
   const [bill, setBill] = useState<Bill | null>(null);
+  const [free, setFree] = useState(false);
+  const VoicePanel = free ? Dictation : VoiceOrder;
+  const speechProfile = useData<{ tts: boolean; max_seconds: number }>(
+    "/me/voice-profile",
+  );
+  const [speak, setSpeak] = useState(false);
   const [voice, setVoice] = useState(false);
+  const [turn, advance] = useState(0);
+  const [notice, notify] = useState("");
+  function nextCommand(message = "") {
+    notify(message);
+    advance((n) => n + 1);
+    setVoice(true);
+  }
   const [previous, remember] = useState<string>();
   const [review, setReview] = useState<Review | null>(null);
   const [uncertain, setUncertain] = useState(false);
@@ -113,6 +135,8 @@ export function Counter({ active }: { active: boolean }) {
         await api("/bills/" + bill.id + "?version=" + bill.version, "DELETE");
         remember(undefined);
         setBill(null);
+        setCustomer("");
+        setTender("Cash");
         setDrawer(false);
         return;
       }
@@ -145,17 +169,23 @@ export function Counter({ active }: { active: boolean }) {
       updated.push({ product_id: id, quantity: 1 });
     void save(updated);
   }
-  function preview() {
-    if (!bill) return;
+  function preview(
+    draft: Bill,
+    method: string,
+    transcript?: string,
+    account = customer,
+  ) {
     void run(async () => {
-      const p = await api<Preview>("/bills/" + bill.id + "/preview", "POST", {
-        version: bill.version,
-        tender,
+      const p = await api<Preview>("/bills/" + draft.id + "/preview", "POST", {
+        version: draft.version,
+        tender: method,
+        ...(method === "Credit" ? { customer: account.trim() } : {}),
       });
-      setReview({ preview: p, key: crypto.randomUUID() });
+      setTender(method);
+      setReview({ preview: p, key: crypto.randomUUID(), transcript });
     });
   }
-  function confirm(order: Review) {
+  function confirm(order: Review, again = false) {
     void run(async () => {
       try {
         const result = await api<Bill>(
@@ -164,12 +194,20 @@ export function Counter({ active }: { active: boolean }) {
           { confirm: true },
           order.key,
         );
-        setCompleted(result);
+        if (again)
+          nextCommand(
+            "Sale recorded · " +
+              money(result.total_paise) +
+              " · " +
+              result.tender,
+          );
+        else setCompleted(result);
         remember(undefined);
         setBill(null);
         setReview(null);
         setDrawer(false);
         setTender("Cash");
+        setCustomer("");
         setUncertain(false);
         void cache.invalidateQueries();
       } catch (e) {
@@ -307,6 +345,18 @@ export function Counter({ active }: { active: boolean }) {
           </div>
         )}
         <Totals bill={bill} />
+        {canCredit && tender === "Credit" && (
+          <label>
+            Credit customer
+            <input
+              className="credit-name"
+              placeholder="Unique customer name"
+              maxLength={80}
+              value={customer}
+              onChange={(e) => setCustomer(e.target.value)}
+            />
+          </label>
+        )}
         <div className="methods">
           {methods.map(([name, Icon]) => (
             <button
@@ -318,8 +368,21 @@ export function Counter({ active }: { active: boolean }) {
               {name}
             </button>
           ))}
+          {canCredit && (
+            <button
+              aria-pressed={tender === "Credit"}
+              onClick={() => setTender("Credit")}
+            >
+              <BookOpen size={18} />
+              Credit
+            </button>
+          )}
         </div>
-        <Button className="pay" disabled={!count || busy} onClick={preview}>
+        <Button
+          className="pay"
+          disabled={!count || busy || (tender === "Credit" && !customer.trim())}
+          onClick={() => bill && preview(bill, tender)}
+        >
           Review bill <ArrowRight />
         </Button>
       </div>
@@ -340,6 +403,24 @@ export function Counter({ active }: { active: boolean }) {
                 : "New order"}
           </span>
         </div>
+        <label
+          style={{
+            display: "flex",
+            gap: 8,
+            alignItems: "center",
+            cursor: "pointer",
+            minHeight: 40,
+          }}
+        >
+          <input
+            type="checkbox"
+            role="switch"
+            checked={free}
+            onChange={(e) => setFree(e.target.checked)}
+            style={{ accentColor: "#087766", width: 20, height: 20 }}
+          />
+          <b>Free mode</b> · Agent without speaker checks
+        </label>
         <div className="order-tools">
           <label className="search">
             <Search size={20} />
@@ -357,21 +438,48 @@ export function Counter({ active }: { active: boolean }) {
           </label>
           <Button
             disabled={busy}
-            onClick={() => setVoice(true)}
-            aria-label="Voice order"
+            onClick={() => nextCommand()}
+            aria-label={free ? "Free mode voice order" : "Voice order"}
           >
             <Mic />
             Speak
           </Button>
         </div>
+        <small>
+          {free
+            ? "Anyone near the mic can request actions with your permissions. Speak sends audio to Deepgram and the transcript to OpenRouter. Get consent first."
+            : "Speak starts the microphone and sends after a pause. Get consent for pyannoteAI, Deepgram and OpenRouter before starting."}
+        </small>
+        {speechProfile.data?.tts && (
+          <label style={{ display: "block", fontSize: "0.875rem" }}>
+            <input
+              type="checkbox"
+              checked={speak}
+              onChange={(e) => setSpeak(e.target.checked)}
+            />{" "}
+            Read replies aloud · Share result summaries with Deepgram
+          </label>
+        )}
         {voice && (
-          <VoiceOrder
+          <VoicePanel
+            key={turn}
+            next={nextCommand}
+            notice={notice}
+            seconds={speechProfile.data?.max_seconds ?? 20}
+            speak={speak}
             bill={bill}
             previous={previous}
-            accept={(draft, command) => {
+            accept={(draft, command, transcript, account) => {
               setBill(draft);
               remember(command);
-              setError(null);
+              setVoice(false);
+              if (mobile) setDrawer(true);
+              if (account) {
+                setCustomer(account);
+                setTender("Credit");
+                preview(draft, "Credit", transcript, account);
+              } else if (tender !== "Credit" || customer.trim())
+                preview(draft, tender, transcript);
             }}
             close={() => {
               setVoice(false);
@@ -440,13 +548,35 @@ export function Counter({ active }: { active: boolean }) {
       )}
       {review && (
         <Modal
-          title="Review payment"
+          title={review.transcript ? "Verify voice bill" : "Review payment"}
           locked={busy || uncertain}
           close={() => setReview(null)}
         >
-          <p>
-            Record as <b>{review.preview.tender}</b> after collecting payment.
-          </p>
+          {review.transcript && (
+            <>
+              <p>
+                {free
+                  ? "Free mode · Authorized · Speaker unchecked"
+                  : "Verified · Authorized"}
+              </p>
+              {speak && previous && (
+                <SpokenReply key={previous} command={previous} />
+              )}
+              <blockquote>{review.transcript}</blockquote>
+              <p>Check the items and quantities before confirming.</p>
+            </>
+          )}
+          {review.preview.customer ? (
+            <p>
+              Add <b>{money(review.preview.total_paise)}</b> to{" "}
+              <b>{review.preview.customer}</b>’s credit ledger. Payment is due
+              later.
+            </p>
+          ) : (
+            <p>
+              Record as <b>{review.preview.tender}</b> after collecting payment.
+            </p>
+          )}
           {review.preview.items.map((i) => (
             <div className="row spread" key={i.product_id}>
               {i.quantity} × {i.name}
@@ -454,6 +584,24 @@ export function Counter({ active }: { active: boolean }) {
             </div>
           ))}
           <Totals bill={review.preview} />
+          {review.transcript && bill && !uncertain && (
+            <div className="methods">
+              {methods.map(([name, Icon]) => (
+                <button
+                  key={name}
+                  disabled={busy}
+                  aria-pressed={review.preview.tender === name}
+                  onClick={() => {
+                    if (name !== review.preview.tender)
+                      preview(bill, name, review.transcript);
+                  }}
+                >
+                  <Icon size={18} />
+                  {name}
+                </button>
+              ))}
+            </div>
+          )}
           <Problem error={error} />
           {uncertain && (
             <p>
@@ -461,13 +609,33 @@ export function Counter({ active }: { active: boolean }) {
               collecting payment again.
             </p>
           )}
-          <Button disabled={busy} onClick={() => confirm(review)}>
+          {review.transcript && !uncertain && (
+            <Button disabled={busy} onClick={() => confirm(review, true)}>
+              Confirm &amp; speak next
+            </Button>
+          )}
+          <Button
+            variant={review.transcript ? "outline" : "default"}
+            disabled={busy}
+            onClick={() => confirm(review)}
+          >
             {busy
               ? "Confirming…"
               : uncertain
                 ? "Retry confirmation"
-                : "Confirm bill"}
+                : review.preview.customer
+                  ? "Confirm credit sale"
+                  : "Confirm bill"}
           </Button>
+          {review.transcript && !uncertain && (
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => setReview(null)}
+            >
+              Edit bill
+            </Button>
+          )}
         </Modal>
       )}
       {completed && (
@@ -476,6 +644,7 @@ export function Counter({ active }: { active: boolean }) {
           <h1>
             {money(completed.total_paise)} · {completed.tender}
           </h1>
+          {completed.customer && <p>Added to {completed.customer}’s ledger</p>}
           <Invoice id={completed.id} />
           <Button onClick={() => setCompleted(null)}>New order</Button>
         </Modal>

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -15,6 +16,7 @@ import numpy as np
 import structlog
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from pydantic import SecretStr
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus, WebSocketException
 
@@ -22,14 +24,19 @@ from app.audio import RATE, Speaker, Vector, decode_bytes, unit
 from app.core import Failure, Settings
 
 
-class SpeakerVerificationProvider(Protocol):
-    def embed(self, x: Vector) -> Vector: ...
+class Detector(Protocol):
     def voiced(self, x: Vector) -> Vector: ...
+
+
+class SpeakerVerificationProvider(Detector, Protocol):
+    def embed(self, x: Vector) -> Vector: ...
     def embed_voiced(self, speech: Vector) -> Vector: ...
 
 
 class SpeechToTextProvider(Protocol):
-    async def transcribe(self, audio: Vector) -> str: ...
+    async def transcribe(
+        self, audio: Vector, partial: Callable[[str], None] | None = None
+    ) -> str: ...
 
 
 def threshold(s: Settings) -> tuple[float, float]:
@@ -98,7 +105,7 @@ class Binding:
 
 
 def enrollment_sample(
-    s: Settings, encoder: SpeakerVerificationProvider, clip: bytes
+    s: Settings, encoder: Detector, clip: bytes
 ) -> tuple[Vector, Vector]:
     try:
         audio = decode_bytes(clip, s.max_audio_bytes, s.max_audio_seconds)
@@ -194,14 +201,14 @@ def verify(
 
 def configured(s: Settings) -> bool:
     try:
-        url = urlsplit(s.smallest_stt_url)
+        url = urlsplit(s.deepgram_stt_url)
         _ = url.port
     except ValueError:
         return False
     return bool(
-        s.smallest_api_key
-        and s.smallest_model.strip()
-        and s.smallest_language.strip()
+        s.deepgram_api_key
+        and s.deepgram_stt_model.strip()
+        and s.deepgram_language.strip()
         and url.scheme == "wss"
         and url.hostname
         and url.username is None
@@ -210,69 +217,94 @@ def configured(s: Settings) -> bool:
     )
 
 
-async def receive(ws: ClientConnection) -> str:
-    final = []
+async def receive(
+    ws: ClientConnection,
+    partial: Callable[[str], None] | None = None,
+    *,
+    live: Callable[[str], Awaitable[None]] | None = None,
+) -> str:
+    final: list[str] = []
     async for message in ws:
         data = json.loads(message)
         if (
             not isinstance(data, dict)
             or data.get("error")
-            or data.get("type") == "error"
+            or data.get("type") in ("error", "Error")
         ):
-            raise Failure(502, "Smallest AI rejected the recording")
-        if data.get("is_final") is True:
-            text = data.get("transcript", "")
+            raise Failure(502, "Deepgram rejected the recording")
+        if data.get("type") == "Results":
+            try:
+                text = data["channel"]["alternatives"][0]["transcript"]
+            except (KeyError, TypeError, IndexError) as exc:
+                raise Failure(502, "Invalid transcription response") from exc
             if not isinstance(text, str):
                 raise Failure(502, "Invalid transcription response")
             if text.strip():
-                final.append(text.strip())
-        if data.get("is_last") is True:
+                if live:
+                    await live(" ".join([*final, text.strip()]))
+                if partial:
+                    partial(" ".join([*final, text.strip()]))
+                if data.get("is_final") is True:
+                    final.append(text.strip())
+        elif data.get("type") == "Metadata":
             if not final:
                 raise Failure(502, "No transcript returned. Repeat the command.")
             return " ".join(final)
     raise Failure(502, "Incomplete transcription")
 
 
-async def exchange(ws: ClientConnection, pcm: bytes) -> str:
-    receiver = asyncio.create_task(receive(ws))
+async def exchange(
+    ws: ClientConnection, pcm: bytes, partial: Callable[[str], None] | None = None
+) -> str:
+    receiver = asyncio.create_task(receive(ws, partial))
     try:
         for offset in range(0, len(pcm), 4096):
             await ws.send(pcm[offset : offset + 4096])
-        await ws.send(json.dumps({"type": "close_stream"}))
+        await ws.send(json.dumps({"type": "CloseStream"}))
         return await receiver
     finally:
         receiver.cancel()
         await asyncio.gather(receiver, return_exceptions=True)
 
 
-class SmallestAI:
+def stream_options(s: Settings) -> tuple[str, dict[str, str]]:
+    if not configured(s) or not s.deepgram_api_key:
+        raise Failure(503, "Deepgram transcription is not configured")
+    params = urlencode(
+        {
+            "model": s.deepgram_stt_model,
+            "language": s.deepgram_language,
+            "encoding": "linear16",
+            "sample_rate": RATE,
+            "channels": 1,
+            "interim_results": "true",
+            "smart_format": "true",
+        }
+    )
+    url = s.deepgram_stt_url + "?" + params
+    headers = {"Authorization": "Token " + s.deepgram_api_key.get_secret_value()}
+    return url, headers
+
+
+class DeepgramSTT:
     """Only verified complete utterances enter this adapter."""
 
     def __init__(self, s: Settings):
         self.s = s
 
-    async def transcribe(self, audio: Vector) -> str:
+    async def transcribe(
+        self, audio: Vector, partial: Callable[[str], None] | None = None
+    ) -> str:
         s = self.s
-        if not configured(s) or not s.smallest_api_key:
-            raise Failure(503, "Smallest AI transcription is not configured")
+        if not configured(s) or not s.deepgram_api_key:
+            raise Failure(503, "Deepgram transcription is not configured")
         if (
             audio.ndim != 1
             or not 0 < len(audio) <= RATE * s.max_audio_seconds
             or not np.isfinite(audio).all()
         ):
             raise Failure(422, "Invalid recording")
-        params = urlencode(
-            {
-                "model": s.smallest_model,
-                "language": s.smallest_language,
-                "encoding": "linear16",
-                "sample_rate": RATE,
-                "word_timestamps": "true",
-                "format": "true",
-            }
-        )
-        url = s.smallest_stt_url + "?" + params
-        headers = {"Authorization": "Bearer " + s.smallest_api_key.get_secret_value()}
+        url, headers = stream_options(s)
         pcm = np.clip(np.rint(audio * 32768), -32768, 32767).astype("<i2").tobytes()
         start = perf_counter()
         attempt = 0
@@ -295,7 +327,7 @@ class SmallestAI:
                             status = exc.response.status_code
                             if status not in (429, 500, 502, 503, 504):
                                 raise Failure(
-                                    502, "Smallest AI refused the connection"
+                                    502, "Deepgram refused the connection"
                                 ) from exc
                             if status == 429:
                                 code = 429
@@ -303,28 +335,83 @@ class SmallestAI:
                             if retry:
                                 if not retry.isdigit() or int(retry) > 3:
                                     raise Failure(
-                                        code, "Smallest AI busy. Retry later."
+                                        code, "Deepgram busy. Retry later."
                                     ) from exc
                                 delay = max(delay, float(retry))
                         if attempt == s.max_inference_retries:
                             raise Failure(
-                                code, "Smallest AI unavailable. Retry later."
+                                code, "Deepgram unavailable. Retry later."
                             ) from exc
                         await asyncio.sleep(delay)
                         continue
                     try:
-                        return await exchange(ws, pcm)
+                        return await exchange(ws, pcm, partial)
                     finally:
                         await ws.close()
         except TimeoutError as exc:
             raise Failure(504, "Transcription timed out") from exc
         except (WebSocketException, OSError, ValueError) as exc:
-            raise Failure(502, "Smallest AI transcription failed") from exc
+            raise Failure(502, "Deepgram transcription failed") from exc
         finally:
             structlog.get_logger().info(
-                "smallest_stt",
+                "deepgram_stt",
                 attempts=attempt + 1,
                 audio_ms=len(audio) * 1000 // RATE,
                 ms=round((perf_counter() - start) * 1000),
             )
         raise Failure(503, "Transcription unavailable")
+
+
+@dataclass(frozen=True)
+class CloudReference:
+    fingerprints: tuple[bytes, ...]
+    voiceprint: SecretStr
+
+
+def enrollment_audio(
+    s: Settings, detector: Detector, clips: list[bytes]
+) -> tuple[Vector, bytes]:
+    voiced = []
+    hashes = []
+    for index, clip in enumerate(clips, 1):
+        try:
+            audio, speech = enrollment_sample(s, detector, clip)
+        except Failure as exc:
+            raise Failure(exc.status, f"Sentence {index}. {exc}") from exc
+        hashes.append(fingerprint(audio))
+        voiced.append(speech)
+    if len(hashes) != 3 or len(set(hashes)) != 3:
+        raise Failure(422, "Record three different phrases")
+    if sum(map(len, voiced)) > 30 * RATE:
+        raise Failure(422, "Keep total enrollment speech under 30 seconds.")
+    return np.concatenate(voiced), b"".join(hashes)
+
+
+def seal_cloud(s: Settings, binding: Binding, hashes: bytes, voiceprint: str) -> bytes:
+    nonce = secrets.token_bytes(12)
+    return nonce + key(s).encrypt(
+        nonce, hashes + voiceprint.encode("ascii"), binding.aad()
+    )
+
+
+def open_cloud(s: Settings, binding: Binding, ciphertext: bytes) -> CloudReference:
+    try:
+        data = key(s).decrypt(ciphertext[:12], ciphertext[12:], binding.aad())
+        if len(data) <= 96:
+            raise ValueError
+        return CloudReference(
+            tuple(data[i : i + 32] for i in range(0, 96, 32)),
+            SecretStr(data[96:].decode("ascii")),
+        )
+    except (InvalidTag, ValueError) as exc:
+        raise Failure(409, "Cannot open voiceprint. Replace your profile.") from exc
+
+
+def command_audio(s: Settings, reference: CloudReference, clip: bytes) -> Vector:
+    try:
+        audio = decode_bytes(clip, s.max_audio_bytes, s.max_audio_seconds)
+    except ValueError as exc:
+        raise Failure(422, str(exc)) from exc
+    if fingerprint(audio) in reference.fingerprints:
+        raise Failure(422, "Use a new command recording")
+    return audio

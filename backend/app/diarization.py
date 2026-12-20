@@ -1,10 +1,10 @@
-"""pyannoteAI speaker turns followed by local identity matching."""
+"""pyannoteAI voiceprints and identification for the signed-in employee."""
 
 import asyncio
 import io
 import re
-from collections import defaultdict
 from itertools import pairwise
+from typing import Any, Literal, NamedTuple
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -13,14 +13,12 @@ import numpy as np
 import soundfile as sf
 from pydantic import Field, TypeAdapter
 
-from app import speech
 from app.audio import RATE, Vector
 from app.contracts import Input
-from app.core import Settings
+from app.core import Failure, Settings
 
-
-class DiarizationUnavailable(Exception):
-    """Provider failure permits the locally verified fallback."""
+LABEL = "employee"
+MODEL = "pyannoteAI/voiceprint-v1"
 
 
 class Turn(Input):
@@ -33,6 +31,20 @@ TURNS = TypeAdapter(list[Turn])
 BASE = "https://api.pyannote.ai/v1"
 
 
+class Identification(NamedTuple):
+    verdict: Literal["VERIFIED", "REJECTED", "REPEAT"]
+    audio: Vector
+    detected_seconds: float
+    reason: str | None = None
+
+    def feedback(self) -> dict[str, object]:
+        return {
+            "detected_seconds": self.detected_seconds,
+            "speech_seconds": round(len(self.audio) / RATE, 1),
+            "verification_reason": self.reason,
+        }
+
+
 class Pyannote:
     def __init__(
         self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None
@@ -40,10 +52,42 @@ class Pyannote:
         self.settings = settings
         self.transport = transport
 
-    async def turns(self, audio: Vector) -> list[Turn]:
+    async def voiceprint(self, audio: Vector) -> str:
+        output = await self._job(audio, "voiceprint", {})
+        value = output.get("voiceprint")
+        if (
+            not isinstance(value, str)
+            or not 1 <= len(value) <= 65536
+            or not value.isascii()
+            or not value.strip()
+        ):
+            raise Failure(502, "Invalid pyannoteAI voiceprint")
+        return value
+
+    async def identify(self, audio: Vector, voiceprint: str) -> Identification:
+        threshold = self.settings.pyannote_match_threshold
+        output = await self._job(
+            audio,
+            "identify",
+            {
+                "voiceprints": [{"label": LABEL, "voiceprint": voiceprint}],
+                "matching": {"threshold": threshold, "exclusive": True},
+            },
+        )
+        try:
+            return select_employee(output, audio, threshold)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise Failure(502, "Invalid pyannoteAI identification result") from exc
+
+    async def _job(
+        self,
+        audio: Vector,
+        operation: Literal["voiceprint", "identify"],
+        options: dict[str, Any],
+    ) -> dict[str, Any]:
         key = self.settings.pyannote_api_key
         if not key:
-            raise DiarizationUnavailable("Missing pyannoteAI key")
+            raise Failure(503, "Missing pyannoteAI key")
         wav = io.BytesIO()
         sf.write(wav, audio, RATE, format="WAV", subtype="PCM_16")
         media = f"media://kural-{uuid4().hex}"
@@ -75,7 +119,9 @@ class Pyannote:
                 )
                 upload.raise_for_status()
                 response = await client.post(
-                    f"{BASE}/diarize", headers=headers, json={"url": media}
+                    f"{BASE}/{operation}",
+                    headers=headers,
+                    json={"url": media, **options},
                 )
                 job = response.raise_for_status().json()["jobId"]
                 if not isinstance(job, str) or not re.fullmatch(
@@ -89,12 +135,10 @@ class Pyannote:
                         .json()
                     )
                     if result["status"] == "succeeded":
-                        turns = TURNS.validate_python(result["output"]["diarization"])
-                        if len(turns) > 256 or any(
-                            turn.end <= turn.start for turn in turns
-                        ):
-                            raise ValueError("Invalid diarization segments")
-                        return turns
+                        output = result["output"]
+                        if not isinstance(output, dict):
+                            raise ValueError("Invalid job output")
+                        return output
                     if result["status"] not in {
                         "created",
                         "queued",
@@ -110,17 +154,29 @@ class Pyannote:
             TypeError,
             ValueError,
         ) as exc:
-            raise DiarizationUnavailable("pyannoteAI unavailable") from exc
+            raise Failure(
+                503, "pyannoteAI unavailable. Check access or use manual entry."
+            ) from exc
 
 
-def employee_audio(
-    audio: Vector,
-    turns: list[Turn],
-    encoder: speech.SpeakerVerificationProvider,
-    reference: speech.Reference,
-    accept: float,
-) -> Vector | None:
-    """Discard overlaps, group turns by speaker and accept only one clear match."""
+def select_employee(
+    output: dict[str, Any], audio: Vector, threshold: int
+) -> Identification:
+    """Require one confident match, then remove every overlapping interval."""
+    turns = TURNS.validate_python(output["diarization"])
+    if len(turns) > 256 or any(t.end <= t.start for t in turns):
+        raise ValueError("Invalid turns")
+    matches = []
+    seen = set()
+    for row in output["voiceprints"]:
+        speaker = row["speaker"]
+        score = row["confidence"][LABEL]
+        if speaker in seen or type(score) not in (int, float) or not 0 <= score <= 100:
+            raise ValueError("Invalid speaker confidence")
+        seen.add(speaker)
+        if score >= threshold:
+            matches.append(row)
+    target = matches[0]["speaker"] if len(matches) == 1 else None
     intervals = [
         (
             round(min(turn.start, len(audio) / RATE) * RATE),
@@ -132,28 +188,23 @@ def employee_audio(
     boundaries = sorted(
         {position for start, end, _ in intervals for position in (start, end)}
     )
-    groups: dict[str, list[Vector]] = defaultdict(list)
+    detected = 0
+    parts = []
     for start, end in pairwise(boundaries):
         speakers = {
             label for left, right, label in intervals if left <= start and end <= right
         }
-        if len(speakers) == 1:
-            groups[speakers.pop()].append(audio[start:end])
-
-    match = None
-    for parts in groups.values():
-        if sum(len(part) for part in parts) < RATE:
-            continue
-        candidate = np.concatenate(parts)
-        try:
-            probe = encoder.embed(candidate)
-        except ValueError:
-            continue
-        if probe.shape != reference.embedding.shape:
-            continue
-        score = float(reference.embedding @ probe)
-        if np.isfinite(score) and score >= accept:
-            if match is not None:
-                return None
-            match = candidate
-    return match
+        if speakers:
+            detected += end - start
+        if speakers == {target}:
+            parts.append(audio[start:end])
+    seconds = round(detected / RATE, 1)
+    if detected == 0:
+        return Identification("REPEAT", audio[:0], 0, "no_speech")
+    if not matches:
+        return Identification("REJECTED", audio[:0], seconds, "below_threshold")
+    if len(matches) != 1 or matches[0]["match"] != LABEL:
+        return Identification("REPEAT", audio[:0], seconds, "ambiguous")
+    if sum(map(len, parts)) < RATE:
+        return Identification("REPEAT", audio[:0], seconds, "insufficient_match")
+    return Identification("VERIFIED", np.concatenate(parts), seconds)

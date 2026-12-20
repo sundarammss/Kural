@@ -115,3 +115,33 @@ Offline SpeechBrain check on six public FSDD speakers used NumPy default_rng see
 ## Compose validation
 
 Built both profiles and verified all four services healthy in an isolated project. The demo proxy served a deep link, authenticated the owner, returned ten products and four bills totaling ₹263 and served a printable invoice. The dev proxy rejected the demo credentials. Recreating demo with --no-build --pull never retained four payments totaling 26300 paise. Verified Torch 2.8.0+cpu inside the image. All nine foundation tests passed, including repeat seeding. Ruff and mypy passed for the startup scripts. See [Docker instructions](DOCKER.md). Live voice acceptance remains separate.
+
+## pyannoteAI voiceprints
+
+Switched enrollment and verification to pyannoteAI. The provider tutorial identified one speaker at 95 and left another unmatched at 16. Public samples do not establish shop accuracy. Existing employees need a new enrollment. Automated browser tests use doubles.
+
+Live Kural adapter test with the provider's public tutorial clips used a 15-second voiceprint sample. Full conversation confidence was 90 for the matching speaker and 16 for the other speaker. A 9-second excerpt starting at the matched speaker verified in 5.22 seconds. A separate 18-second excerpt of the other speaker was rejected in 4.81 seconds. These are individual timings including network time, excluding STT and checkout. Automated checks passed with 172 backend tests, 3 skipped, 5 Vitest and 5 Playwright tests.
+
+## Customer credit, diagnostics and voice intent
+
+Added branch credit for active owners and managers, customer history, due checks, repayments, credit checkout and item performance in the existing sales scope. Credit checkout and inventory movements commit together. A ₹10 sale and a ₹20 sale followed by ₹10 repaid left ₹20 due in the browser test. The migration test preserved four seeded payments and all foreign keys through downgrade and upgrade.
+
+The full backend run passed 188 tests with three optional tests skipped. TypeScript, Vite, ESLint, Ruff, mypy with missing third-party imports ignored, five Vitest tests and six Chromium scenarios passed. Chromium replaces the remote speech and agent stages. Live synthetic text calls to OpenRouter initially misclassified two credit phrases. After narrowing credit tool selection, the live model correctly proposed a product on credit, a rupee-only charge, a due check and credit for an existing bill. Item and daily sales requests also selected the expected tools. No end-to-end shop microphone test was performed. The browser captures one utterance and waits for speaker identification before STT. This is not continuous background transcription.
+
+## Verification after enrollment
+
+Confirmed that the demo profile persisted. Short commands were rejected while a longer test passed. Do not infer identity or an operating threshold from a few attempts. The profile screen opens Test voice after enrollment. Both verification screens distinguish detected duration from selected speech and guide a longer retry. Counter retries use manual stop to allow a natural pause mid-sentence. Threshold and authorization checks are unchanged. Rejected audio is never submitted for transcription.
+
+## Deepgram voice replies
+
+Tested the demo Deepgram key on synthetic English speech. Aura produced 2.688 seconds of MP3 in 1946 ms and Nova returned the original order in 3090 ms. This single sample does not evaluate recognition in a shop, Tamil, Tanglish or biometric verification.
+
+## Free mode
+
+Free mode is off by default. Anyone within microphone range can request actions with the signed-in employee’s permissions while recording. Obtain consent before using it. The /api/v1/voice/dictation WebSocket accepts token and consent, optional interpret=true, previous command UUID and draft_id/version, then 16 kHz mono PCM and stop. Without interpret it returns captions only. The counter enables interpretation. Only the final Deepgram transcript goes to the agent. The server binds its turn to the employee, session and active shift. Cedar evaluates each tool with channel FREE and verified=false. Results include a job or an error. Draft edits, credit proposals, price, stock, sales and due queries share the verified workflow. Payments, credit entries and stock deductions still require a separate manual confirmation. No voiceprint is involved.
+
+Live check in an isolated seeded SQLite shop with synthetic English speech, Deepgram and OpenRouter returned two add_item proposals, an authorized ₹44 draft (two teas and one coffee) and verified=false. The agent stage took 6985 ms for this sample. No checkout was requested. Separate Playwright coverage uses simulated speech and agent responses with real Cedar and checkout.
+
+## Voice inventory and consecutive commands
+
+The first OpenRouter text check timed out on restocking, missed a minimum, and misrouted a milk query to credit. After narrowing the inventory tools, five synthetic English text checks returned the expected tool and parameters for restock, item creation with minimum, stock, low products and customer credit. These are agent checks, not microphone measurements.

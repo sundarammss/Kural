@@ -15,6 +15,8 @@ import {
   type Bill,
   type Audit,
 } from "./lib/api";
+import { Credit } from "./Credit";
+import { Diagnostics, type Summary } from "./Diagnostics";
 const features = tableFeatures({});
 const columns = [
   { accessorKey: "name" },
@@ -168,9 +170,7 @@ function Employees() {
   );
 }
 function Sales({ user }: { user: Session }) {
-  const report = useData<{ bill_count: number; total_paise: number }>(
-    "/reports/sales",
-  );
+  const report = useData<Summary>("/reports/sales");
   const data = useData<Bill[]>("/bills");
   return (
     <>
@@ -191,6 +191,7 @@ function Sales({ user }: { user: Session }) {
           {report.data.bill_count} bills
         </section>
       )}
+      {report.data && <Diagnostics data={report.data} />}
       <h2>Recent receipts</h2>
       {data.data?.length === 0 && "No confirmed bills."}
       {data.data?.map((b) => (
@@ -240,6 +241,8 @@ export function Records({ path, user }: { path: string; user: Session }) {
     <section className="records stack">
       {path === "/inventory" ? (
         <Inventory />
+      ) : path === "/credit" ? (
+        <Credit />
       ) : path === "/sales" ? (
         <Sales user={user} />
       ) : path === "/employees" ? (

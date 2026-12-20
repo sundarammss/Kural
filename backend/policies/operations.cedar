@@ -35,3 +35,12 @@ when { context.discount != 0 };
 
 forbid(principal, action == Action::"ApproveCancellation", resource)
 unless { context.completed };
+
+permit(principal, action in [Action::"ViewCredit", Action::"RecordCredit"], resource)
+when {
+    context.shifted && (principal in Role::"OWNER" || principal in Role::"MANAGER") &&
+    (action == Action::"ViewCredit" || (context.channel == "REST" && context.confirmed))
+};
+
+permit(principal, action == Action::"PrepareInventory", resource)
+when { context.shifted && (principal in Role::"MANAGER" || principal in Role::"OWNER") };

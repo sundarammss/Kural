@@ -15,6 +15,7 @@ const children = [
   "/voice",
   "/inventory",
   "/sales",
+  "/credit",
   "/employees",
   "/audit",
 ].map((path) => createRoute({ getParentRoute: () => root, path }));
