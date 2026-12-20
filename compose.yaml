@@ -1,0 +1,108 @@
+name: kural
+
+# These are local application tags. Only Dockerfile base images come from registries.
+x-api: &api
+  image: kural-api:local
+  pull_policy: build
+  build:
+    context: ./backend
+    pull: false
+  init: true
+  healthcheck:
+    test: ["CMD", "uv", "run", "--no-sync", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=4).close()"]
+    interval: 10s
+    timeout: 6s
+    start_period: 30s
+    retries: 6
+
+x-common: &common
+  DATABASE_URL: sqlite:////data/kural.db
+  MODEL_DIR: /models
+  HF_HOME: /models/huggingface
+
+services:
+  dev-api:
+    <<: *api
+    profiles: [dev]
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      <<: *common
+      KURAL_MODE: dev
+    ports:
+      - "127.0.0.1:${KURAL_API_PORT:-8000}:8000"
+    volumes:
+      - dev-data:/data
+      - dev-models:/models
+      - ./backend/app:/app/app:ro
+      - ./backend/scripts:/app/scripts:ro
+      - ./backend/policies:/app/policies:ro
+      - ./backend/migrations:/app/migrations:ro
+
+  dev-web:
+    profiles: [dev]
+    image: kural-web:dev
+    pull_policy: build
+    build:
+      context: ./frontend
+      target: dev
+      pull: false
+    init: true
+    depends_on:
+      dev-api:
+        condition: service_healthy
+    environment:
+      KURAL_API: http://dev-api:8000
+    volumes:
+      - ./frontend/src:/app/src:ro
+      - ./frontend/public:/app/public:ro
+      - ./frontend/index.html:/app/index.html:ro
+      - ./frontend/vite.config.ts:/app/vite.config.ts:ro
+    ports:
+      - "127.0.0.1:${KURAL_DEV_PORT:-5173}:5173"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+  demo-api:
+    <<: *api
+    profiles: [demo]
+    env_file:
+      - path: ./backend/.env.demo
+        required: false
+    environment:
+      <<: *common
+      KURAL_MODE: demo
+      TAX_BP: "0"
+      DEMO_PASSWORD: "${KURAL_DEMO_PASSWORD:-Kural-Panel-74}"
+    volumes:
+      - demo-data:/data
+      - demo-models:/models
+
+  demo-web:
+    profiles: [demo]
+    image: kural-web:demo
+    pull_policy: build
+    build:
+      context: ./frontend
+      target: demo
+      pull: false
+    depends_on:
+      demo-api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${KURAL_DEMO_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+volumes:
+  dev-data:
+  dev-models:
+  demo-data:
+  demo-models:

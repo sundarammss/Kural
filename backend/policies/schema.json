@@ -1,0 +1,499 @@
+{
+  "": {
+    "entityTypes": {
+      "Employee": {
+        "memberOfTypes": [
+          "Role",
+          "Branch"
+        ]
+      },
+      "Shop": {
+        "memberOfTypes": []
+      },
+      "Product": {
+        "memberOfTypes": [
+          "Branch"
+        ]
+      },
+      "Bill": {
+        "memberOfTypes": [
+          "Branch"
+        ]
+      },
+      "Inventory": {
+        "memberOfTypes": [
+          "Branch"
+        ]
+      },
+      "Purchase": {
+        "memberOfTypes": [
+          "Branch"
+        ]
+      },
+      "Report": {
+        "memberOfTypes": [
+          "Branch"
+        ]
+      },
+      "Branch": {
+        "memberOfTypes": [
+          "Shop"
+        ]
+      },
+      "Device": {
+        "memberOfTypes": [
+          "Branch"
+        ]
+      },
+      "Role": {
+        "memberOfTypes": []
+      }
+    },
+    "commonTypes": {
+      "RequestContext": {
+        "type": "Record",
+        "attributes": {
+          "active": {
+            "type": "Boolean"
+          },
+          "registered": {
+            "type": "Boolean"
+          },
+          "shifted": {
+            "type": "Boolean"
+          },
+          "verified": {
+            "type": "Boolean"
+          },
+          "confirmed": {
+            "type": "Boolean"
+          },
+          "stepped": {
+            "type": "Boolean"
+          },
+          "approved": {
+            "type": "Boolean"
+          },
+          "ownShift": {
+            "type": "Boolean"
+          },
+          "draft": {
+            "type": "Boolean"
+          },
+          "completed": {
+            "type": "Boolean"
+          },
+          "channel": {
+            "type": "String"
+          },
+          "amount": {
+            "type": "Long"
+          },
+          "discount": {
+            "type": "Long"
+          },
+          "shop": {
+            "type": "Entity",
+            "name": "Shop"
+          },
+          "branch": {
+            "type": "Entity",
+            "name": "Branch"
+          }
+        }
+      }
+    },
+    "actions": {
+      "Self": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Employee"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "Logout": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Employee"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "StartShift": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Employee"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "EndShift": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Employee"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ChangeEmployee": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Employee"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ManageVoice": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Employee"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "StepUp": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Employee"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ViewEmployees": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Shop"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "CreateEmployee": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Shop"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ManagePermissions": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Shop"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ManageSettings": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Shop"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ViewAudit": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Shop"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ViewProducts": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Product"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ManageProducts": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Product"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ManageRecipes": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Product"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "CreateDraft": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Bill"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ModifyDraft": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Bill"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ConfirmBill": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Bill"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "Discount": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Bill"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "CancelBill": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Bill"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "Refund": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Bill"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ApproveCancellation": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Bill"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ViewStock": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Inventory"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ManageInventory": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Inventory"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "RecordPurchase": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Purchase"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ShiftSales": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Report"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "BranchSales": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Report"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ShopSales": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Report"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "ExportReport": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Report"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      },
+      "Transcribe": {
+        "appliesTo": {
+          "principalTypes": [
+            "Employee"
+          ],
+          "resourceTypes": [
+            "Employee"
+          ],
+          "context": {
+            "type": "RequestContext"
+          }
+        }
+      }
+    }
+  }
+}
